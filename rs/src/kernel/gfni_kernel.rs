@@ -1,4 +1,4 @@
-use super::{Kernel, shard_groups};
+use super::{Dit2Node, Dit4Node, Kernel, shard_groups};
 use crate::{
     gf2p8lut::{Gf2p8Lut, SubspaceBasisLut},
     poly_11d_lut::{
@@ -10,467 +10,327 @@ use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d, Z255};
 use core::arch::x86_64::*;
 use std::marker::PhantomData;
 
+const W: usize = 64;
+
+#[inline]
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn butterfly_fwd_dit2<G: Gf2p8>(shards: &mut [G], shard_len: usize, base: usize, d: usize, m: u64) {
+fn load<T: Copy>(chunk: &[T; W]) -> __m512i {
+    // Panic at compile time if the element type is not a byte.
+    const { assert!(size_of::<T>() == 1) };
+    // SAFETY: `chunk` is a valid reference to 64 bytes. loadu has no alignment requirement.
+    unsafe { _mm512_loadu_si512(chunk.as_ptr().cast()) }
+}
+
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,gfni")]
+fn store<G: Gf2p8>(chunk: &mut [G; W], v: __m512i) {
+    // SAFETY: `chunk` is a valid reference to 64 bytes. storeu has no alignment requirement.
+    unsafe { _mm512_storeu_si512(chunk.as_mut_ptr().cast(), v) }
+}
+
+/// Mask enabling the first `min(len, 64)` byte lanes.
+#[inline]
+fn lane_mask(len: usize) -> u64 {
+    let n = len.min(W) as u32;
+    // For n = 0 the shift is 64, for which checked_shr returns None, the mask is 0 and no bytes are
+    // accessed. For n = 64 the shift is 0 and all bytes are accessed.
+    u64::MAX.checked_shr(W - n).unwrap_or(0)
+}
+
+/// Loads the first `min(tail.len(), 64)` elements, zeroing the remaining lanes.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,gfni")]
+fn load_partial<T: Copy>(tail: &[T]) -> __m512i {
+    const { assert!(size_of::<T>() == 1) };
+    // SAFETY: the mask, computed from `tail.len()`, makes the load read only bytes that lie within
+    // `tail`, one byte per element, asserted above. loadu has no alignment requirement.
+    unsafe { _mm512_maskz_loadu_epi8(lane_mask(tail.len()), tail.as_ptr().cast()) }
+}
+
+/// Stores the first `min(tail.len(), 64)` lanes of `v` into `tail`.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,gfni")]
+fn store_partial<G: Gf2p8>(tail: &mut [G], v: __m512i) {
+    // SAFETY: the mask, computed from `tail.len()`, makes the store write only into bytes that lie
+    // within `tail`, one byte per element. storeu has no alignment requirement.
+    unsafe { _mm512_mask_storeu_epi8(tail.as_mut_ptr().cast(), lane_mask(tail.len()), v) }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,gfni")]
+fn butterfly_fwd_dit2<G: Gf2p8>(node: Dit2Node<'_, G>, m: u64) {
     let m = _mm512_set1_epi64(m as i64);
 
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, base, d) {
-        let a = a.as_mut_ptr() as *mut u8;
-        let b = b.as_mut_ptr() as *mut u8;
-
-        let mut i = 0;
-        while i + 64 <= shard_len {
-            unsafe {
-                let va = _mm512_loadu_si512(a.add(i) as *const __m512i);
-                let vb = _mm512_loadu_si512(b.add(i) as *const __m512i);
-                let t = _mm512_gf2p8affine_epi64_epi8(vb, m, 0); // T·b
-                let va = _mm512_xor_si512(va, t); // a + T·b = g0
-                let vb = _mm512_xor_si512(vb, va); // b + g0 = g1
-                _mm512_storeu_si512(a.add(i) as *mut __m512i, va);
-                _mm512_storeu_si512(b.add(i) as *mut __m512i, vb);
-            }
-            i += 64;
+    for tup in node.split() {
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
+        for [p0, p1] in chunks {
+            let mut w1 = load(p1);
+            let t = _mm512_gf2p8affine_epi64_epi8(w1, m, 0);
+            let w0 = _mm512_xor_si512(load(p0), t);
+            w1 = _mm512_xor_si512(w1, w0);
+            store(p0, w0);
+            store(p1, w1);
         }
-        if i < shard_len {
-            let k = (1u64 << (shard_len - i)) - 1;
-            unsafe {
-                let va = _mm512_maskz_loadu_epi8(k, a.add(i) as *const i8);
-                let vb = _mm512_maskz_loadu_epi8(k, b.add(i) as *const i8);
-                let t = _mm512_gf2p8affine_epi64_epi8(vb, m, 0);
-                let va = _mm512_xor_si512(va, t);
-                let vb = _mm512_xor_si512(vb, va);
-                _mm512_mask_storeu_epi8(a.add(i) as *mut i8, k, va);
-                _mm512_mask_storeu_epi8(b.add(i) as *mut i8, k, vb);
-            }
+        if !tail0.is_empty() {
+            let mut w1 = load_partial(tail1);
+            let t = _mm512_gf2p8affine_epi64_epi8(w1, m, 0);
+            let w0 = _mm512_xor_si512(load_partial(tail0), t);
+            w1 = _mm512_xor_si512(w1, w0);
+            store_partial(tail0, w0);
+            store_partial(tail1, w1);
         }
     }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn butterfly_fwd_dit2_zero<G: Gf2p8>(shards: &mut [G], shard_len: usize, base: usize, d: usize) {
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, base, d) {
-        let a = a.as_mut_ptr() as *mut u8;
-        let b = b.as_mut_ptr() as *mut u8;
-
-        let mut i = 0;
-        while i + 64 <= shard_len {
-            unsafe {
-                let va = _mm512_loadu_si512(a.add(i) as *const __m512i);
-                let vb = _mm512_loadu_si512(b.add(i) as *const __m512i);
-                let vb = _mm512_xor_si512(vb, va); // b + g0 = g1
-                _mm512_storeu_si512(b.add(i) as *mut __m512i, vb);
-            }
-            i += 64;
+fn butterfly_fwd_dit2_zero<G: Gf2p8>(node: Dit2Node<'_, G>) {
+    for tup in node.split() {
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
+        for [p0, p1] in chunks {
+            let w1 = _mm512_xor_si512(load(p0), load(p1));
+            store(p1, w1);
         }
-        if i < shard_len {
-            let k = (1u64 << (shard_len - i)) - 1;
-            unsafe {
-                let va = _mm512_maskz_loadu_epi8(k, a.add(i) as *const i8);
-                let vb = _mm512_maskz_loadu_epi8(k, b.add(i) as *const i8);
-                let vb = _mm512_xor_si512(vb, va);
-                _mm512_mask_storeu_epi8(b.add(i) as *mut i8, k, vb);
-            }
+        if !tail0.is_empty() {
+            let w1 = _mm512_xor_si512(load_partial(tail0), load_partial(tail1));
+            store_partial(tail1, w1);
         }
     }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn butterfly_inv_dit2<G: Gf2p8>(shards: &mut [G], shard_len: usize, base: usize, d: usize, m: u64) {
+fn butterfly_inv_dit2<G: Gf2p8>(node: Dit2Node<'_, G>, m: u64) {
     let m = _mm512_set1_epi64(m as i64);
 
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, base, d) {
-        let a = a.as_mut_ptr() as *mut u8;
-        let b = b.as_mut_ptr() as *mut u8;
-
-        let mut i = 0;
-        while i + 64 <= shard_len {
-            unsafe {
-                let va = _mm512_loadu_si512(a.add(i) as *const __m512i);
-                let vb = _mm512_loadu_si512(b.add(i) as *const __m512i);
-                let vb = _mm512_xor_si512(vb, va); // d' = g0 + g1
-                let t = _mm512_gf2p8affine_epi64_epi8(vb, m, 0); // T·d'
-                let va = _mm512_xor_si512(va, t); // d = g0 + T·d'
-                _mm512_storeu_si512(a.add(i) as *mut __m512i, va);
-                _mm512_storeu_si512(b.add(i) as *mut __m512i, vb);
-            }
-            i += 64;
+    for tup in node.split() {
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
+        for [p0, p1] in chunks {
+            let mut w0 = load(p0);
+            let w1 = _mm512_xor_si512(load(p1), w0);
+            let t = _mm512_gf2p8affine_epi64_epi8(w1, m, 0);
+            w0 = _mm512_xor_si512(w0, t);
+            store(p0, w0);
+            store(p1, w1);
         }
-        if i < shard_len {
-            let k = (1u64 << (shard_len - i)) - 1;
-            unsafe {
-                let va = _mm512_maskz_loadu_epi8(k, a.add(i) as *const i8);
-                let vb = _mm512_maskz_loadu_epi8(k, b.add(i) as *const i8);
-                let vb = _mm512_xor_si512(vb, va);
-                let t = _mm512_gf2p8affine_epi64_epi8(vb, m, 0);
-                let va = _mm512_xor_si512(va, t);
-                _mm512_mask_storeu_epi8(a.add(i) as *mut i8, k, va);
-                _mm512_mask_storeu_epi8(b.add(i) as *mut i8, k, vb);
-            }
+        if !tail0.is_empty() {
+            let mut w0 = load_partial(tail0);
+            let w1 = _mm512_xor_si512(load_partial(tail1), w0);
+            let t = _mm512_gf2p8affine_epi64_epi8(w1, m, 0);
+            w0 = _mm512_xor_si512(w0, t);
+            store_partial(tail0, w0);
+            store_partial(tail1, w1);
         }
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn butterfly_fwd_dit4<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m01: u64,
-    m23: u64,
-    m02: u64,
-) {
+fn fwd_dit4(
+    [mut w0, mut w1, mut w2, mut w3]: [__m512i; 4],
+    m01: __m512i,
+    m23: __m512i,
+    m02: __m512i,
+) -> [__m512i; 4] {
+    // Wide level: (w0, w2) and (w1, w3), both with m02. The two chains are independent, so the
+    // multiplies are issued together.
+    w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w2, m02, 0));
+    w1 = _mm512_xor_si512(w1, _mm512_gf2p8affine_epi64_epi8(w3, m02, 0));
+    w2 = _mm512_xor_si512(w2, w0);
+    w3 = _mm512_xor_si512(w3, w1);
+
+    // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
+    w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w1, m01, 0));
+    w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
+    w1 = _mm512_xor_si512(w1, w0);
+    w3 = _mm512_xor_si512(w3, w2);
+
+    [w0, w1, w2, w3]
+}
+
+#[target_feature(enable = "avx512f,avx512bw,gfni")]
+fn butterfly_fwd_dit4<G: Gf2p8>(node: Dit4Node<'_, G>, m01: u64, m23: u64, m02: u64) {
     let m01 = _mm512_set1_epi64(m01 as i64);
     let m23 = _mm512_set1_epi64(m23 as i64);
     let m02 = _mm512_set1_epi64(m02 as i64);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p0 = s0.as_mut_ptr() as *mut u8;
-        let p1 = s1.as_mut_ptr() as *mut u8;
-        let p2 = s2.as_mut_ptr() as *mut u8;
-        let p3 = s3.as_mut_ptr() as *mut u8;
-
-        let mut i = 0;
-        while i + 64 <= shard_len {
-            unsafe {
-                let mut w0 = _mm512_loadu_si512(p0.add(i) as *const __m512i);
-                let mut w1 = _mm512_loadu_si512(p1.add(i) as *const __m512i);
-                let mut w2 = _mm512_loadu_si512(p2.add(i) as *const __m512i);
-                let mut w3 = _mm512_loadu_si512(p3.add(i) as *const __m512i);
-
-                // Wide level: (w0, w2) and (w1, w3), both with m02. The two chains
-                // are independent, so the multiplies are issued together.
-                w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w2, m02, 0));
-                w1 = _mm512_xor_si512(w1, _mm512_gf2p8affine_epi64_epi8(w3, m02, 0));
-                w2 = _mm512_xor_si512(w2, w0);
-                w3 = _mm512_xor_si512(w3, w1);
-
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w1, m01, 0));
-                w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
-                w1 = _mm512_xor_si512(w1, w0);
-                w3 = _mm512_xor_si512(w3, w2);
-
-                _mm512_storeu_si512(p0.add(i) as *mut __m512i, w0);
-                _mm512_storeu_si512(p1.add(i) as *mut __m512i, w1);
-                _mm512_storeu_si512(p2.add(i) as *mut __m512i, w2);
-                _mm512_storeu_si512(p3.add(i) as *mut __m512i, w3);
+    for tup in node.split() {
+        let (chunks, tails) = tup.into_chunks::<W>();
+        for chunk in chunks {
+            let words = fwd_dit4(chunk.each_ref().map(|p| load(p)), m01, m23, m02);
+            for (p, w) in chunk.into_iter().zip(words) {
+                store(p, w);
             }
-            i += 64;
         }
-
-        if i < shard_len {
-            let k = (1u64 << (shard_len - i)) - 1;
-            unsafe {
-                let mut w0 = _mm512_loadu_si512(p0.add(i) as *const __m512i);
-                let mut w1 = _mm512_loadu_si512(p1.add(i) as *const __m512i);
-                let mut w2 = _mm512_loadu_si512(p2.add(i) as *const __m512i);
-                let mut w3 = _mm512_loadu_si512(p3.add(i) as *const __m512i);
-
-                // Wide level: (w0, w2) and (w1, w3), both with m02. The two chains
-                // are independent, so the multiplies are issued together.
-                w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w2, m02, 0));
-                w1 = _mm512_xor_si512(w1, _mm512_gf2p8affine_epi64_epi8(w3, m02, 0));
-                w2 = _mm512_xor_si512(w2, w0);
-                w3 = _mm512_xor_si512(w3, w1);
-
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w1, m01, 0));
-                w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
-                w1 = _mm512_xor_si512(w1, w0);
-                w3 = _mm512_xor_si512(w3, w2);
-
-                _mm512_mask_storeu_epi8(p0.add(i) as *mut i8, k, w0);
-                _mm512_mask_storeu_epi8(p1.add(i) as *mut i8, k, w1);
-                _mm512_mask_storeu_epi8(p2.add(i) as *mut i8, k, w2);
-                _mm512_mask_storeu_epi8(p3.add(i) as *mut i8, k, w3);
+        if !tails[0].is_empty() {
+            let words = fwd_dit4(tails.each_ref().map(|t| load_partial(t)), m01, m23, m02);
+            for (tail, w) in tails.into_iter().zip(words) {
+                store_partial(tail, w);
             }
         }
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn butterfly_fwd_dit4_zero<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m23: u64,
-) {
+fn fwd_dit4_zero([w0, mut w1, mut w2, mut w3]: [__m512i; 4], m23: __m512i) -> [__m512i; 3] {
+    // Wide level
+    w2 = _mm512_xor_si512(w2, w0);
+    w3 = _mm512_xor_si512(w3, w1);
+
+    // Narrow level
+    w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
+    w1 = _mm512_xor_si512(w1, w0);
+    w3 = _mm512_xor_si512(w3, w2);
+
+    [w1, w2, w3]
+}
+
+#[target_feature(enable = "avx512f,avx512bw,gfni")]
+fn butterfly_fwd_dit4_zero<G: Gf2p8>(node: Dit4Node<'_, G>, m23: u64) {
     let m23 = _mm512_set1_epi64(m23 as i64);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p0 = s0.as_mut_ptr() as *mut u8;
-        let p1 = s1.as_mut_ptr() as *mut u8;
-        let p2 = s2.as_mut_ptr() as *mut u8;
-        let p3 = s3.as_mut_ptr() as *mut u8;
-
-        let mut i = 0;
-        while i + 64 <= shard_len {
-            unsafe {
-                let w0 = _mm512_loadu_si512(p0.add(i) as *const __m512i);
-                let mut w1 = _mm512_loadu_si512(p1.add(i) as *const __m512i);
-                let mut w2 = _mm512_loadu_si512(p2.add(i) as *const __m512i);
-                let mut w3 = _mm512_loadu_si512(p3.add(i) as *const __m512i);
-
-                // Wide level: (w0, w2) and (w1, w3), both with m02. The two chains
-                // are independent, so the multiplies are issued together.
-                w2 = _mm512_xor_si512(w2, w0);
-                w3 = _mm512_xor_si512(w3, w1);
-
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
-                w1 = _mm512_xor_si512(w1, w0);
-                w3 = _mm512_xor_si512(w3, w2);
-
-                _mm512_storeu_si512(p1.add(i) as *mut __m512i, w1);
-                _mm512_storeu_si512(p2.add(i) as *mut __m512i, w2);
-                _mm512_storeu_si512(p3.add(i) as *mut __m512i, w3);
+    for tup in node.split() {
+        let (chunks, tails) = tup.into_chunks::<W>();
+        for chunk in chunks {
+            let words = fwd_dit4_zero(chunk.each_ref().map(|p| load(p)), m23);
+            for (p, w) in chunk.into_iter().skip(1).zip(words) {
+                store(p, w);
             }
-            i += 64;
         }
-
-        if i < shard_len {
-            let k = (1u64 << (shard_len - i)) - 1;
-            unsafe {
-                let w0 = _mm512_loadu_si512(p0.add(i) as *const __m512i);
-                let mut w1 = _mm512_loadu_si512(p1.add(i) as *const __m512i);
-                let mut w2 = _mm512_loadu_si512(p2.add(i) as *const __m512i);
-                let mut w3 = _mm512_loadu_si512(p3.add(i) as *const __m512i);
-
-                // Wide level: (w0, w2) and (w1, w3), both with m02. The two chains
-                // are independent, so the multiplies are issued together.
-                w2 = _mm512_xor_si512(w2, w0);
-                w3 = _mm512_xor_si512(w3, w1);
-
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
-                w1 = _mm512_xor_si512(w1, w0);
-                w3 = _mm512_xor_si512(w3, w2);
-
-                _mm512_mask_storeu_epi8(p1.add(i) as *mut i8, k, w1);
-                _mm512_mask_storeu_epi8(p2.add(i) as *mut i8, k, w2);
-                _mm512_mask_storeu_epi8(p3.add(i) as *mut i8, k, w3);
+        if !tails[0].is_empty() {
+            let words = fwd_dit4_zero(tails.each_ref().map(|t| load_partial(t)), m23);
+            for (tail, w) in tails.into_iter().skip(1).zip(words) {
+                store_partial(tail, w);
             }
         }
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn butterfly_inv_dit4<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m01: u64,
-    m23: u64,
-    m02: u64,
-) {
+fn inv_dit4(
+    [mut w0, mut w1, mut w2, mut w3]: [__m512i; 4],
+    m01: __m512i,
+    m23: __m512i,
+    m02: __m512i,
+) -> [__m512i; 4] {
+    // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
+    w3 = _mm512_xor_si512(w3, w2);
+    w1 = _mm512_xor_si512(w1, w0);
+    w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
+    w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w1, m01, 0));
+
+    // Wide level: (w0, w2) and (w1, w3), both with m02. The two chains
+    // are independent, so the multiplies are issued together.
+    w3 = _mm512_xor_si512(w3, w1);
+    w2 = _mm512_xor_si512(w2, w0);
+    w1 = _mm512_xor_si512(w1, _mm512_gf2p8affine_epi64_epi8(w3, m02, 0));
+    w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w2, m02, 0));
+
+    [w0, w1, w2, w3]
+}
+
+#[target_feature(enable = "avx512f,avx512bw,gfni")]
+fn butterfly_inv_dit4<G: Gf2p8>(node: Dit4Node<'_, G>, m01: u64, m23: u64, m02: u64) {
     let m01 = _mm512_set1_epi64(m01 as i64);
     let m23 = _mm512_set1_epi64(m23 as i64);
     let m02 = _mm512_set1_epi64(m02 as i64);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p0 = s0.as_mut_ptr() as *mut u8;
-        let p1 = s1.as_mut_ptr() as *mut u8;
-        let p2 = s2.as_mut_ptr() as *mut u8;
-        let p3 = s3.as_mut_ptr() as *mut u8;
-
-        let mut i = 0;
-        while i + 64 <= shard_len {
-            unsafe {
-                let mut w0 = _mm512_loadu_si512(p0.add(i) as *const __m512i);
-                let mut w1 = _mm512_loadu_si512(p1.add(i) as *const __m512i);
-                let mut w2 = _mm512_loadu_si512(p2.add(i) as *const __m512i);
-                let mut w3 = _mm512_loadu_si512(p3.add(i) as *const __m512i);
-
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w3 = _mm512_xor_si512(w3, w2);
-                w1 = _mm512_xor_si512(w1, w0);
-                w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
-                w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w1, m01, 0));
-
-                // Wide level: (w0, w2) and (w1, w3), both with m02. The two chains
-                // are independent, so the multiplies are issued together.
-                w3 = _mm512_xor_si512(w3, w1);
-                w2 = _mm512_xor_si512(w2, w0);
-                w1 = _mm512_xor_si512(w1, _mm512_gf2p8affine_epi64_epi8(w3, m02, 0));
-                w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w2, m02, 0));
-
-                _mm512_storeu_si512(p0.add(i) as *mut __m512i, w0);
-                _mm512_storeu_si512(p1.add(i) as *mut __m512i, w1);
-                _mm512_storeu_si512(p2.add(i) as *mut __m512i, w2);
-                _mm512_storeu_si512(p3.add(i) as *mut __m512i, w3);
+    for tup in node.split() {
+        let (chunks, tails) = tup.into_chunks::<W>();
+        for chunk in chunks {
+            let words = inv_dit4(chunk.each_ref().map(|p| load(p)), m01, m23, m02);
+            for (p, w) in chunk.into_iter().zip(words) {
+                store(p, w);
             }
-            i += 64;
         }
-
-        if i < shard_len {
-            let k = (1u64 << (shard_len - i)) - 1;
-            unsafe {
-                let mut w0 = _mm512_loadu_si512(p0.add(i) as *const __m512i);
-                let mut w1 = _mm512_loadu_si512(p1.add(i) as *const __m512i);
-                let mut w2 = _mm512_loadu_si512(p2.add(i) as *const __m512i);
-                let mut w3 = _mm512_loadu_si512(p3.add(i) as *const __m512i);
-
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w3 = _mm512_xor_si512(w3, w2);
-                w1 = _mm512_xor_si512(w1, w0);
-                w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
-                w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w1, m01, 0));
-
-                // Wide level: (w0, w2) and (w1, w3), both with m02. The two chains
-                // are independent, so the multiplies are issued together.
-                w3 = _mm512_xor_si512(w3, w1);
-                w2 = _mm512_xor_si512(w2, w0);
-                w1 = _mm512_xor_si512(w1, _mm512_gf2p8affine_epi64_epi8(w3, m02, 0));
-                w0 = _mm512_xor_si512(w0, _mm512_gf2p8affine_epi64_epi8(w2, m02, 0));
-
-                _mm512_mask_storeu_epi8(p0.add(i) as *mut i8, k, w0);
-                _mm512_mask_storeu_epi8(p1.add(i) as *mut i8, k, w1);
-                _mm512_mask_storeu_epi8(p2.add(i) as *mut i8, k, w2);
-                _mm512_mask_storeu_epi8(p3.add(i) as *mut i8, k, w3);
+        if !tails[0].is_empty() {
+            let words = inv_dit4(tails.each_ref().map(|t| load_partial(t)), m01, m23, m02);
+            for (tail, w) in tails.into_iter().zip(words) {
+                store_partial(tail, w);
             }
         }
     }
 }
 
+#[inline]
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn butterfly_inv_dit4_zero<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m23: u64,
-) {
+fn inv_dit4_zero([w0, mut w1, mut w2, mut w3]: [__m512i; 4], m23: __m512i) -> [__m512i; 3] {
+    // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
+    w3 = _mm512_xor_si512(w3, w2);
+    w1 = _mm512_xor_si512(w1, w0);
+    w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
+
+    // Wide level: (w0, w2) and (w1, w3), both with m02. The two chains
+    // are independent, so the multiplies are issued together.
+    w3 = _mm512_xor_si512(w3, w1);
+    w2 = _mm512_xor_si512(w2, w0);
+
+    [w1, w2, w3]
+}
+
+#[target_feature(enable = "avx512f,avx512bw,gfni")]
+fn butterfly_inv_dit4_zero<G: Gf2p8>(node: Dit4Node<'_, G>, m23: u64) {
     let m23 = _mm512_set1_epi64(m23 as i64);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p0 = s0.as_mut_ptr() as *mut u8;
-        let p1 = s1.as_mut_ptr() as *mut u8;
-        let p2 = s2.as_mut_ptr() as *mut u8;
-        let p3 = s3.as_mut_ptr() as *mut u8;
-
-        let mut i = 0;
-        while i + 64 <= shard_len {
-            unsafe {
-                let w0 = _mm512_loadu_si512(p0.add(i) as *const __m512i);
-                let mut w1 = _mm512_loadu_si512(p1.add(i) as *const __m512i);
-                let mut w2 = _mm512_loadu_si512(p2.add(i) as *const __m512i);
-                let mut w3 = _mm512_loadu_si512(p3.add(i) as *const __m512i);
-
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w3 = _mm512_xor_si512(w3, w2);
-                w1 = _mm512_xor_si512(w1, w0);
-                w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
-
-                // Wide level: (w0, w2) and (w1, w3), both with m02. The two chains
-                // are independent, so the multiplies are issued together.
-                w3 = _mm512_xor_si512(w3, w1);
-                w2 = _mm512_xor_si512(w2, w0);
-
-                _mm512_storeu_si512(p1.add(i) as *mut __m512i, w1);
-                _mm512_storeu_si512(p2.add(i) as *mut __m512i, w2);
-                _mm512_storeu_si512(p3.add(i) as *mut __m512i, w3);
+    for tup in node.split() {
+        let (chunks, tails) = tup.into_chunks::<W>();
+        for chunk in chunks {
+            let words = inv_dit4_zero(chunk.each_ref().map(|p| load(p)), m23);
+            for (p, w) in chunk.into_iter().skip(1).zip(words) {
+                store(p, w);
             }
-            i += 64;
         }
-
-        if i < shard_len {
-            let k = (1u64 << (shard_len - i)) - 1;
-            unsafe {
-                let w0 = _mm512_loadu_si512(p0.add(i) as *const __m512i);
-                let mut w1 = _mm512_loadu_si512(p1.add(i) as *const __m512i);
-                let mut w2 = _mm512_loadu_si512(p2.add(i) as *const __m512i);
-                let mut w3 = _mm512_loadu_si512(p3.add(i) as *const __m512i);
-
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w3 = _mm512_xor_si512(w3, w2);
-                w1 = _mm512_xor_si512(w1, w0);
-                w2 = _mm512_xor_si512(w2, _mm512_gf2p8affine_epi64_epi8(w3, m23, 0));
-
-                // Wide level: (w0, w2) and (w1, w3), both with m02. The two chains
-                // are independent, so the multiplies are issued together.
-                w3 = _mm512_xor_si512(w3, w1);
-                w2 = _mm512_xor_si512(w2, w0);
-
-                _mm512_mask_storeu_epi8(p1.add(i) as *mut i8, k, w1);
-                _mm512_mask_storeu_epi8(p2.add(i) as *mut i8, k, w2);
-                _mm512_mask_storeu_epi8(p3.add(i) as *mut i8, k, w3);
+        if !tails[0].is_empty() {
+            let words = inv_dit4_zero(tails.each_ref().map(|t| load_partial(t)), m23);
+            for (tail, w) in tails.into_iter().skip(1).zip(words) {
+                store_partial(tail, w);
             }
         }
     }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn scale<G: Gf2p8>(src: &[G], dst: &mut [G], len: usize, mat: __m512i) {
-    let src = src.as_ptr();
-    let dst = dst.as_mut_ptr();
-    let mut i = 0;
-    while i + 64 <= len {
-        unsafe {
-            let v = _mm512_loadu_si512(src.add(i) as *const __m512i);
-            let r = _mm512_gf2p8affine_epi64_epi8(v, mat, 0);
-            _mm512_storeu_si512(dst.add(i) as *mut __m512i, r);
-        }
-        i += 64;
+fn scale<G: Gf2p8>(src: &[G], dst: &mut [G], mat: __m512i) {
+    let (src_chunks, src_tail) = src.as_chunks::<W>();
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
+
+    for (s, d) in src_chunks.iter().zip(dst_chunks) {
+        store(d, _mm512_gf2p8affine_epi64_epi8(load(s), mat, 0));
     }
-    if i < len {
-        let k = (1u64 << (len - i)) - 1;
-        unsafe {
-            let v = _mm512_maskz_loadu_epi8(k, src.add(i) as *const i8);
-            let r = _mm512_gf2p8affine_epi64_epi8(v, mat, 0);
-            _mm512_mask_storeu_epi8(dst.add(i) as *mut i8, k, r);
-        }
+    if !src_tail.is_empty() {
+        let w = _mm512_gf2p8affine_epi64_epi8(load_partial(src_tail), mat, 0);
+        store_partial(dst_tail, w);
     }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn scale_add<G: Gf2p8>(src: &[G], dst: &mut [G], len: usize, mat: __m512i) {
-    let src = src.as_ptr();
-    let dst = dst.as_mut_ptr();
-    let mut i = 0;
-    while i + 64 <= len {
-        unsafe {
-            let v = _mm512_loadu_si512(src.add(i) as *const __m512i);
-            let mut w = _mm512_loadu_si512(dst.add(i) as *const __m512i);
-            let r = _mm512_gf2p8affine_epi64_epi8(v, mat, 0);
-            w = _mm512_xor_si512(w, r);
-            _mm512_storeu_si512(dst.add(i) as *mut __m512i, w);
-        }
-        i += 64;
+fn scale_add<G: Gf2p8>(src: &[G], dst: &mut [G], mat: __m512i) {
+    let (src_chunks, src_tail) = src.as_chunks::<W>();
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
+
+    for (s, d) in src_chunks.iter().zip(dst_chunks) {
+        let mut w = load(d);
+        let r = _mm512_gf2p8affine_epi64_epi8(load(s), mat, 0);
+        w = _mm512_xor_si512(w, r);
+        store(d, w);
     }
-    if i < len {
-        let k = (1u64 << (len - i)) - 1;
-        unsafe {
-            let v = _mm512_maskz_loadu_epi8(k, src.add(i) as *const i8);
-            let mut w = _mm512_maskz_loadu_epi8(k, dst.add(i) as *const i8);
-            let r = _mm512_gf2p8affine_epi64_epi8(v, mat, 0);
-            w = _mm512_xor_si512(w, r);
-            _mm512_mask_storeu_epi8(dst.add(i) as *mut i8, k, w);
-        }
+    if !src_tail.is_empty() {
+        let mut w = load_partial(dst_tail);
+        let r = _mm512_gf2p8affine_epi64_epi8(load_partial(src_tail), mat, 0);
+        w = _mm512_xor_si512(w, r);
+        store_partial(dst_tail, w);
     }
 }
 
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn scale_in_place<G: Gf2p8>(dst: &mut [G], len: usize, mat: __m512i) {
-    let dst = dst.as_mut_ptr();
-    let mut i = 0;
-    while i + 64 <= len {
-        unsafe {
-            let v = _mm512_loadu_si512(dst.add(i) as *const __m512i);
-            let v = _mm512_gf2p8affine_epi64_epi8(v, mat, 0);
-            _mm512_storeu_si512(dst.add(i) as *mut __m512i, v);
-        }
-        i += 64;
+fn scale_in_place<G: Gf2p8>(dst: &mut [G], mat: __m512i) {
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
+
+    for d in dst_chunks {
+        store(d, _mm512_gf2p8affine_epi64_epi8(load(d), mat, 0));
     }
-    if i < len {
-        let k = (1u64 << (len - i)) - 1;
-        unsafe {
-            let v = _mm512_maskz_loadu_epi8(k, dst.add(i) as *const i8);
-            let v = _mm512_gf2p8affine_epi64_epi8(v, mat, 0);
-            _mm512_mask_storeu_epi8(dst.add(i) as *mut i8, k, v);
-        }
+    if !src_tail.is_empty() {
+        let w = _mm512_gf2p8affine_epi64_epi8(load_partial(dst_tail), mat, 0);
+        store_partial(dst_tail, w);
     }
 }
 
@@ -928,7 +788,7 @@ fn ifft_sharded_dit4_outer_tail_standard(
 pub struct GfniKernel<G: Gf2p8Lut, B: SubspaceBasisLut<G>>(PhantomData<(G, B)>);
 
 impl Kernel<Gf2p8_11d, CantorBasisLut11d> for GfniKernel<Gf2p8_11d, CantorBasisLut11d> {
-    const ALIGN: usize = 64;
+    const ALIGN: usize = W;
 
     type Multiplier = u64;
 
@@ -942,85 +802,55 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for GfniKernel<Gf2p8_11d, CantorBasisL
         *m == 0
     }
 
-    fn butterfly_fwd_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
+    fn butterfly_fwd_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
         unsafe {
-            butterfly_fwd_dit2(shards, shard_len, base, d, m);
+            butterfly_fwd_dit2(node, m);
         }
     }
 
-    fn butterfly_fwd_dit2_zero(shards: &mut [Gf2p8_11d], shard_len: usize, base: usize, d: usize) {
+    fn butterfly_fwd_dit2_zero(node: Dit2Node<'_, Gf2p8_11d>) {
         unsafe {
-            butterfly_fwd_dit2_zero(shards, shard_len, base, d);
+            butterfly_fwd_dit2_zero(node);
         }
     }
 
     fn butterfly_fwd_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
         unsafe {
-            butterfly_fwd_dit4(shards, shard_len, base, d, m01, m23, m02);
+            butterfly_fwd_dit4(node, m01, m23, m02);
         }
     }
 
-    fn butterfly_fwd_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
+    fn butterfly_fwd_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
         unsafe {
-            butterfly_fwd_dit4_zero(shards, shard_len, base, d, m23);
+            butterfly_fwd_dit4_zero(node, m23);
         }
     }
 
-    fn butterfly_inv_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
+    fn butterfly_inv_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
         unsafe {
-            butterfly_inv_dit2(shards, shard_len, base, d, m);
+            butterfly_inv_dit2(node, m);
         }
     }
 
     fn butterfly_inv_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
         unsafe {
-            butterfly_inv_dit4(shards, shard_len, base, d, m01, m23, m02);
+            butterfly_inv_dit4(node, m01, m23, m02);
         }
     }
 
-    fn butterfly_inv_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
+    fn butterfly_inv_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
         unsafe {
-            butterfly_inv_dit4_zero(shards, shard_len, base, d, m23);
+            butterfly_inv_dit4_zero(node, m23);
         }
     }
 
@@ -1059,32 +889,32 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for GfniKernel<Gf2p8_11d, CantorBasisL
 
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
-        unsafe { scale(src, dst, dst.len(), mat) }
+        unsafe { scale(src, dst, mat) }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
-        unsafe { scale_add(src, dst, dst.len(), mat) }
+        unsafe { scale_add(src, dst, mat) }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
-        unsafe { scale_in_place(dst, dst.len(), mat) }
+        unsafe { scale_in_place(dst, mat) }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
-        unsafe { scale(src, dst, dst.len(), m) };
+        unsafe { scale(src, dst, m) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
-        unsafe { scale_in_place(dst, dst.len(), m) };
+        unsafe { scale_in_place(dst, m) };
     }
 }
 
 impl Kernel<Gf2p8_11d, StandardBasisLut11d> for GfniKernel<Gf2p8_11d, StandardBasisLut11d> {
-    const ALIGN: usize = 64;
+    const ALIGN: usize = W;
 
     type Multiplier = u64;
 
@@ -1098,85 +928,55 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for GfniKernel<Gf2p8_11d, StandardBa
         *m == 0
     }
 
-    fn butterfly_fwd_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
+    fn butterfly_fwd_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
         unsafe {
-            butterfly_fwd_dit2(shards, shard_len, base, d, m);
+            butterfly_fwd_dit2(node, m);
         }
     }
 
-    fn butterfly_fwd_dit2_zero(shards: &mut [Gf2p8_11d], shard_len: usize, base: usize, d: usize) {
+    fn butterfly_fwd_dit2_zero(node: Dit2Node<'_, Gf2p8_11d>) {
         unsafe {
-            butterfly_fwd_dit2_zero(shards, shard_len, base, d);
+            butterfly_fwd_dit2_zero(node);
         }
     }
 
     fn butterfly_fwd_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
         unsafe {
-            butterfly_fwd_dit4(shards, shard_len, base, d, m01, m23, m02);
+            butterfly_fwd_dit4(node, m01, m23, m02);
         }
     }
 
-    fn butterfly_fwd_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
+    fn butterfly_fwd_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
         unsafe {
-            butterfly_fwd_dit4_zero(shards, shard_len, base, d, m23);
+            butterfly_fwd_dit4_zero(node, m23);
         }
     }
 
-    fn butterfly_inv_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
+    fn butterfly_inv_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
         unsafe {
-            butterfly_inv_dit2(shards, shard_len, base, d, m);
+            butterfly_inv_dit2(node, m);
         }
     }
 
     fn butterfly_inv_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
         unsafe {
-            butterfly_inv_dit4(shards, shard_len, base, d, m01, m23, m02);
+            butterfly_inv_dit4(node, m01, m23, m02);
         }
     }
 
-    fn butterfly_inv_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
+    fn butterfly_inv_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
         unsafe {
-            butterfly_inv_dit4_zero(shards, shard_len, base, d, m23);
+            butterfly_inv_dit4_zero(node, m23);
         }
     }
 
@@ -1215,26 +1015,26 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for GfniKernel<Gf2p8_11d, StandardBa
 
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
-        unsafe { scale(src, dst, dst.len(), mat) }
+        unsafe { scale(src, dst, mat) }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
-        unsafe { scale_add(src, dst, dst.len(), mat) }
+        unsafe { scale_add(src, dst, mat) }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
-        unsafe { scale_in_place(dst, dst.len(), mat) }
+        unsafe { scale_in_place(dst, mat) }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
-        unsafe { scale(src, dst, dst.len(), m) };
+        unsafe { scale(src, dst, m) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
-        unsafe { scale_in_place(dst, dst.len(), m) };
+        unsafe { scale_in_place(dst, m) };
     }
 }

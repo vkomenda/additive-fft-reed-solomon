@@ -8,11 +8,13 @@ use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d, NibbleMulTable, Z255};
 use core::arch::x86_64::*;
 use std::marker::PhantomData;
 
+const W: usize = 16;
+
 type Multiplier = &'static NibbleMulTable;
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn load<T: Copy>(chunk: &[T; 16]) -> __m128i {
+fn load<T: Copy>(chunk: &[T; W]) -> __m128i {
     // Panic at compile time if the element type is not a byte.
     const { assert!(size_of::<T>() == 1) };
     // SAFETY: `chunk` is a valid reference to 16 bytes. loadu has no alignment requirement.
@@ -21,7 +23,7 @@ fn load<T: Copy>(chunk: &[T; 16]) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "ssse3")]
-fn store<G: Gf2p8>(chunk: &mut [G; 16], v: __m128i) {
+fn store<G: Gf2p8>(chunk: &mut [G; W], v: __m128i) {
     // SAFETY: `chunk` is a valid reference to 16 bytes. storeu has no alignment requirement.
     unsafe { _mm_storeu_si128(chunk.as_mut_ptr().cast(), v) }
 }
@@ -46,7 +48,7 @@ fn butterfly_fwd_dit2<G: Gf2p8>(node: Dit2Node<'_, G>, m: Multiplier) {
     let (m_lo, m_hi) = load_mul_table(m);
 
     for tup in node.split() {
-        let (chunks, [tail0, tail1]) = tup.into_chunks::<16>();
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
         for [p0, p1] in chunks {
             let mut w1 = load(p1);
             let w0 = _mm_xor_si128(load(p0), mul_vec_inner(w1, m_lo, m_hi));
@@ -65,7 +67,7 @@ fn butterfly_fwd_dit2<G: Gf2p8>(node: Dit2Node<'_, G>, m: Multiplier) {
 #[target_feature(enable = "ssse3")]
 fn butterfly_fwd_dit2_zero<G: Gf2p8>(node: Dit2Node<'_, G>) {
     for tup in node.split() {
-        let (chunks, [tail0, tail1]) = tup.into_chunks::<16>();
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
         for [p0, p1] in chunks {
             let w1 = _mm_xor_si128(load(p1), load(p0));
             store(p1, w1);
@@ -81,7 +83,7 @@ fn butterfly_inv_dit2<G: Gf2p8>(node: Dit2Node<'_, G>, m: Multiplier) {
     let (m_lo, m_hi) = load_mul_table(m);
 
     for tup in node.split() {
-        let (chunks, [tail0, tail1]) = tup.into_chunks::<16>();
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
         for [p0, p1] in chunks {
             let mut w0 = load(p0);
             let w1 = _mm_xor_si128(load(p1), w0);
@@ -108,7 +110,7 @@ fn butterfly_fwd_dit4<G: Gf2p8>(
     let (m23_lo, m23_hi) = load_mul_table(m23);
 
     for tup in node.split() {
-        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<16>();
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
         for [p0, p1, p2, p3] in chunks {
             let mut w0 = load(p0);
             let mut w1 = load(p1);
@@ -153,7 +155,7 @@ fn butterfly_fwd_dit4_zero<G: Gf2p8>(node: Dit4Node<'_, G>, m23: Multiplier) {
     let (m23_lo, m23_hi) = load_mul_table(m23);
 
     for tup in node.split() {
-        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<16>();
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
         for [p0, p1, p2, p3] in chunks {
             let w0 = load(p0);
             let mut w1 = load(p1);
@@ -198,7 +200,7 @@ fn butterfly_inv_dit4<G: Gf2p8>(
     let (m23_lo, m23_hi) = load_mul_table(m23);
 
     for tup in node.split() {
-        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<16>();
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
         for [p0, p1, p2, p3] in chunks {
             let mut w0 = load(p0);
             let mut w1 = load(p1);
@@ -243,7 +245,7 @@ fn butterfly_inv_dit4_zero<G: Gf2p8>(node: Dit4Node<'_, G>, m23: Multiplier) {
     let (m23_lo, m23_hi) = load_mul_table(m23);
 
     for tup in node.split() {
-        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<16>();
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
         for [p0, p1, p2, p3] in chunks {
             let w0 = load(p0);
             let mut w1 = load(p1);
@@ -277,67 +279,53 @@ fn butterfly_inv_dit4_zero<G: Gf2p8>(node: Dit4Node<'_, G>, m23: Multiplier) {
 }
 
 #[target_feature(enable = "ssse3")]
-fn scale<G: Gf2p8>(src: &[G], dst: &mut [G], len: usize, m: Multiplier) {
-    let mut i = 0;
+fn scale<G: Gf2p8>(src: &[G], dst: &mut [G], m: Multiplier) {
+    debug_assert_eq!(src.len(), dst.len());
     let (m_lo, m_hi) = load_mul_table(m);
 
-    let psrc = src.as_ptr() as *const u8;
-    let pdst = dst.as_mut_ptr() as *mut u8;
-    while i + 16 <= len {
-        unsafe {
-            let v = _mm_loadu_si128(psrc.add(i) as *const __m128i);
-            let r = mul_vec_inner(v, m_lo, m_hi);
-            _mm_storeu_si128(pdst.add(i) as *mut __m128i, r);
-        }
-        i += 16;
-    }
+    let (src_chunks, src_tail) = src.as_chunks::<W>();
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
 
-    for j in i..len {
-        dst[j] = src[j].nibble_mul(m);
+    for (s, d) in src_chunks.iter().zip(dst_chunks) {
+        store(d, mul_vec_inner(load(s), m_lo, m_hi));
+    }
+    for (x, y) in src_tail.iter().zip(dst_tail) {
+        *y = x.nibble_mul(m);
     }
 }
 
 #[target_feature(enable = "ssse3")]
-fn scale_add<G: Gf2p8>(src: &[G], dst: &mut [G], len: usize, m: Multiplier) {
-    let mut i = 0;
+fn scale_add<G: Gf2p8>(src: &[G], dst: &mut [G], m: Multiplier) {
+    debug_assert_eq!(src.len(), dst.len());
     let (m_lo, m_hi) = load_mul_table(m);
 
-    let psrc = src.as_ptr() as *const u8;
-    let pdst = dst.as_mut_ptr() as *mut u8;
-    while i + 16 <= len {
-        unsafe {
-            let v = _mm_loadu_si128(psrc.add(i) as *const __m128i);
-            let mut w = _mm_loadu_si128(pdst.add(i) as *const __m128i);
-            let r = mul_vec_inner(v, m_lo, m_hi);
-            w = _mm_xor_si128(w, r);
-            _mm_storeu_si128(pdst.add(i) as *mut __m128i, w);
-        }
-        i += 16;
-    }
+    let (src_chunks, src_tail) = src.as_chunks::<W>();
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
 
-    for j in i..len {
-        let r = src[j].nibble_mul(m);
-        dst[j] = dst[j].add(r);
+    for (s, d) in src_chunks.iter().zip(dst_chunks) {
+        let mut w = load(d);
+        let r = mul_vec_inner(load(s), m_lo, m_hi);
+        w = _mm_xor_si128(w, r);
+        store(d, w);
+    }
+    for (x, y) in src_tail.iter().zip(dst_tail) {
+        let r = x.nibble_mul(m);
+        *y = y.add(r);
     }
 }
 
 #[target_feature(enable = "ssse3")]
-fn scale_in_place<G: Gf2p8>(dst: &mut [G], len: usize, m: Multiplier) {
-    let mut i = 0;
+fn scale_in_place<G: Gf2p8>(dst: &mut [G], m: Multiplier) {
+    debug_assert_eq!(src.len(), dst.len());
     let (m_lo, m_hi) = load_mul_table(m);
 
-    let pdst = dst.as_mut_ptr() as *mut u8;
-    while i + 16 <= len {
-        unsafe {
-            let v = _mm_loadu_si128(pdst.add(i) as *const __m128i);
-            let r = mul_vec_inner(v, m_lo, m_hi);
-            _mm_storeu_si128(pdst.add(i) as *mut __m128i, r);
-        }
-        i += 16;
-    }
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
 
-    for j in i..len {
-        dst[j] = dst[j].nibble_mul(m);
+    for d in dst_chunks {
+        store(d, mul_vec_inner(load(d), m_lo, m_hi));
+    }
+    for y in dst_tail {
+        *y = y.nibble_mul(m);
     }
 }
 
@@ -902,7 +890,7 @@ fn ifft_sharded_dit4_outer_tail_standard(
 pub struct Ssse3Kernel<G: Gf2p8Lut, B: SubspaceBasisLut<G>>(PhantomData<(G, B)>);
 
 impl Kernel<Gf2p8_11d, CantorBasisLut11d> for Ssse3Kernel<Gf2p8_11d, CantorBasisLut11d> {
-    const ALIGN: usize = 16;
+    const ALIGN: usize = W;
 
     type Multiplier = Multiplier;
 
@@ -1004,37 +992,37 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for Ssse3Kernel<Gf2p8_11d, CantorBasis
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
         unsafe {
-            scale(src, dst, dst.len(), m);
+            scale(src, dst, m);
         }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
         unsafe {
-            scale_add(src, dst, dst.len(), m);
+            scale_add(src, dst, m);
         }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
         unsafe {
-            scale_in_place(dst, dst.len(), m);
+            scale_in_place(dst, m);
         }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = &NIBBLE_MUL_BY_LOG[log_m.0 as usize];
-        unsafe { scale(src, dst, dst.len(), m) };
+        unsafe { scale(src, dst, m) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = &NIBBLE_MUL_BY_LOG[log_m.0 as usize];
-        unsafe { scale_in_place(dst, dst.len(), m) };
+        unsafe { scale_in_place(dst, m) };
     }
 }
 
 impl Kernel<Gf2p8_11d, StandardBasisLut11d> for Ssse3Kernel<Gf2p8_11d, StandardBasisLut11d> {
-    const ALIGN: usize = 16;
+    const ALIGN: usize = W;
 
     type Multiplier = Multiplier;
 
@@ -1136,37 +1124,36 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for Ssse3Kernel<Gf2p8_11d, StandardB
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
         unsafe {
-            scale(src, dst, dst.len(), m);
+            scale(src, dst, m);
         }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
         unsafe {
-            scale_add(src, dst, dst.len(), m);
+            scale_add(src, dst, m);
         }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
         unsafe {
-            scale_in_place(dst, dst.len(), m);
+            scale_in_place(dst, m);
         }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = &NIBBLE_MUL_BY_LOG[log_m.0 as usize];
-        unsafe { scale(src, dst, dst.len(), m) };
+        unsafe { scale(src, dst, m) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = &NIBBLE_MUL_BY_LOG[log_m.0 as usize];
-        unsafe { scale_in_place(dst, dst.len(), m) };
+        unsafe { scale_in_place(dst, m) };
     }
 }
 
 #[cfg(test)]
-#[cfg(native_ssse3)]
 mod test {
     use super::*;
     use additive_fft_reed_solomon_gf2p8::Gf2p8_11d;
