@@ -50,11 +50,12 @@ pub(super) fn fft_matches_lut<K: Kernel<Gf2p8_11d, B>, B: SubspaceBasisLut<Gf2p8
             // Shift to the coset starting at ω_n where it fits. The full field has no shift.
             let coords = if k < 8 { n } else { 0 };
             let beta = B::get_subspace_point_lut(coords as u8);
+
             let mut expected = make_shards(n, shard_len);
             let mut actual = expected.clone();
 
             lut_kernel::ifft_sharded_recursive::<_, B>(&mut expected, shard_len, k, beta);
-            K::ifft_sharded(&mut actual, shard_len, k, n);
+            K::ifft_sharded(&mut actual, shard_len, k, coords);
 
             assert_eq!(expected, actual, "k={k} shard_len={shard_len}");
         }

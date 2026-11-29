@@ -1,13 +1,13 @@
 /// The `R * d` shards of a radix-R FFT node starting at shard `base`.
-pub(crate) struct Node<'a, G, const R: usize> {
+pub struct Node<'a, G, const R: usize> {
     shards: &'a mut [G],
     shard_len: usize,
     base: usize,
     d: usize,
 }
 
-pub(crate) type Dit2Node<'a, G> = Node<'a, G, 2>;
-pub(crate) type Dit4Node<'a, G> = Node<'a, G, 4>;
+pub type Dit2Node<'a, G> = Node<'a, G, 2>;
+pub type Dit4Node<'a, G> = Node<'a, G, 4>;
 
 /// R-tuple shards of equal length by construction, ensured by `Node::split`.
 pub(crate) struct ShardTuple<'a, G, const R: usize>([&'a mut [G]; R]);
