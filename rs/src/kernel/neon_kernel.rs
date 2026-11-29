@@ -1,4 +1,4 @@
-use super::{Kernel, shard_groups};
+use super::{Dit2Node, Dit4Node, Kernel};
 use crate::{
     gf2p8lut::{Gf2p8Lut, SubspaceBasisLut},
     poly_11d_lut::generated::{NIBBLE_MUL_BY_LOG, NIBBLE_MUL_TABLE, cantor, standard},
@@ -8,132 +8,101 @@ use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d, NibbleMulTable, Z255};
 use core::arch::aarch64::*;
 use std::marker::PhantomData;
 
+const W: usize = 16;
+
 type Multiplier = &'static NibbleMulTable;
 
 #[inline]
-fn mul_vec_inner(v: uint8x16_t, m_lo: uint8x16_t, m_hi: uint8x16_t) -> uint8x16_t {
-    unsafe {
-        let mask = vdupq_n_u8(0x0f);
-        let lo = vqtbl1q_u8(m_lo, vandq_u8(v, mask));
-        let hi = vqtbl1q_u8(m_hi, vshrq_n_u8(v, 4));
-        veorq_u8(lo, hi)
-    }
+#[target_feature(enable = "neon")]
+fn load<T: Copy>(chunk: &[T; W]) -> uint8x16_t {
+    // Panic at compile time if the element type is not a byte.
+    const { assert!(size_of::<T>() == 1) };
+    // SAFETY: `chunk` is a valid reference to 16 bytes. vld1q_u8 has no alignment requirement.
+    unsafe { vld1q_u8(chunk.as_ptr().cast()) }
 }
 
 #[inline]
-fn load_mul_table(m: Multiplier) -> (uint8x16_t, uint8x16_t) {
-    unsafe { (vld1q_u8(m[0].as_ptr()), vld1q_u8(m[1].as_ptr())) }
+#[target_feature(enable = "neon")]
+fn store<G: Gf2p8>(chunk: &mut [G; W], v: uint8x16_t) {
+    // SAFETY: `chunk` is a valid reference to 16 bytes. vst1q_u8 no alignment requirement.
+    unsafe { vst1q_u8(chunk.as_mut_ptr().cast(), v) }
 }
 
-fn butterfly_fwd_dit2<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m: Multiplier,
-) {
+#[inline]
+#[target_feature(enable = "neon")]
+fn mul_vec_inner(v: uint8x16_t, m_lo: uint8x16_t, m_hi: uint8x16_t) -> uint8x16_t {
+    let mask = vdupq_n_u8(0x0f);
+    let lo = vqtbl1q_u8(m_lo, vandq_u8(v, mask));
+    let hi = vqtbl1q_u8(m_hi, vshrq_n_u8(v, 4));
+    veorq_u8(lo, hi)
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+fn load_mul_table(m: Multiplier) -> (uint8x16_t, uint8x16_t) {
+    (load(&m[0]), load(&m[1]))
+}
+
+#[target_feature(enable = "neon")]
+fn butterfly_fwd_dit2<G: Gf2p8>(node: Dit2Node<'_, G>, m: Multiplier) {
     let (m_lo, m_hi) = load_mul_table(m);
 
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, base, d) {
-        let mut i = 0;
-        {
-            let a = a.as_mut_ptr() as *mut u8;
-            let b = b.as_mut_ptr() as *mut u8;
-            while i + 16 <= shard_len {
-                unsafe {
-                    let va = vld1q_u8(a.add(i));
-                    let vb = vld1q_u8(b.add(i));
-                    let t = mul_vec_inner(vb, m_lo, m_hi); // T·b
-                    let va = veorq_u8(va, t); // g0 = a + T·b
-                    let vb = veorq_u8(vb, va); // g1 = b + g0
-                    vst1q_u8(a.add(i), va);
-                    vst1q_u8(b.add(i), vb);
-                }
-                i += 16;
-            }
+    for tup in node.split() {
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
+        for [p0, p1] in chunks {
+            let mut w1 = load(p1);
+            let w0 = veorq_u8(load(p0), mul_vec_inner(w1, m_lo, m_hi));
+            w1 = veorq_u8(w1, w0);
+            store(p0, w0);
+            store(p1, w1);
         }
         // Handle the tail scalar. There are no masked load/store ops in NEON, hence apply the
         // multiplication table elementwise.
-        while i < shard_len {
-            let x = a[i];
-            let y = b[i];
+        for (x, y) in tail0.iter_mut().zip(tail1) {
             let g0 = x.add(y.nibble_mul(m));
-            a[i] = g0;
-            b[i] = y.add(g0);
-            i += 1;
+            *x = g0;
+            *y = y.add(g0);
         }
     }
 }
 
-fn butterfly_fwd_dit2_zero<G: Gf2p8>(shards: &mut [G], shard_len: usize, base: usize, d: usize) {
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, base, d) {
-        let mut i = 0;
-        {
-            let a = a.as_mut_ptr() as *mut u8;
-            let b = b.as_mut_ptr() as *mut u8;
-            while i + 16 <= shard_len {
-                unsafe {
-                    let va = vld1q_u8(a.add(i));
-                    let vb = vld1q_u8(b.add(i));
-                    let vb = veorq_u8(vb, va); // g1 = b + g0
-                    vst1q_u8(b.add(i), vb);
-                }
-                i += 16;
-            }
+#[target_feature(enable = "neon")]
+fn butterfly_fwd_dit2_zero<G: Gf2p8>(node: Dit2Node<'_, G>) {
+    for tup in node.split() {
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
+        for [p0, p1] in chunks {
+            let w1 = veorq_u8(load(p1), load(p0));
+            store(p1, w1);
         }
-        while i < shard_len {
-            let x = a[i];
-            let y = b[i];
-            b[i] = y.add(x);
-            i += 1;
+        for (x, y) in tail0.iter_mut().zip(tail1) {
+            *y = y.add(*x);
         }
     }
 }
 
-fn butterfly_inv_dit2<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m: Multiplier,
-) {
+#[target_feature(enable = "neon")]
+fn butterfly_inv_dit2<G: Gf2p8>(node: Dit2Node<'_, G>, m: Multiplier) {
     let (m_lo, m_hi) = load_mul_table(m);
 
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, base, d) {
-        let mut i = 0;
-        {
-            let a = a.as_mut_ptr() as *mut u8;
-            let b = b.as_mut_ptr() as *mut u8;
-            while i + 16 <= shard_len {
-                unsafe {
-                    let va = vld1q_u8(a.add(i));
-                    let vb = vld1q_u8(b.add(i));
-                    let vb = veorq_u8(vb, va);
-                    let t = mul_vec_inner(vb, m_lo, m_hi);
-                    let va = veorq_u8(va, t);
-                    vst1q_u8(a.add(i), va);
-                    vst1q_u8(b.add(i), vb);
-                }
-                i += 16;
-            }
+    for tup in node.split() {
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
+        for [p0, p1] in chunks {
+            let mut w0 = load(p0);
+            let w1 = veorq_u8(load(p1), w0);
+            w0 = veorq_u8(w0, mul_vec_inner(w1, m_lo, m_hi));
+            store(p0, w0);
+            store(p1, w1);
         }
-        while i < shard_len {
-            let x = a[i];
-            let y = b[i];
-            let y = x.add(y);
-            let x = x.add(y.nibble_mul(m));
-            a[i] = x;
-            b[i] = y;
-            i += 1;
+        for (x, y) in tail0.iter_mut().zip(tail1) {
+            *y = x.add(*y);
+            *x = x.add(y.nibble_mul(m));
         }
     }
 }
 
+#[target_feature(enable = "neon")]
 fn butterfly_fwd_dit4<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
+    node: Dit4Node<'_, G>,
     m01: Multiplier,
     m23: Multiplier,
     m02: Multiplier,
@@ -142,42 +111,34 @@ fn butterfly_fwd_dit4<G: Gf2p8>(
     let (m01_lo, m01_hi) = load_mul_table(m01);
     let (m23_lo, m23_hi) = load_mul_table(m23);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p0 = s0.as_mut_ptr() as *mut u8;
-        let p1 = s1.as_mut_ptr() as *mut u8;
-        let p2 = s2.as_mut_ptr() as *mut u8;
-        let p3 = s3.as_mut_ptr() as *mut u8;
+    for tup in node.split() {
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
+        for [p0, p1, p2, p3] in chunks {
+            let mut w0 = load(p0);
+            let mut w1 = load(p1);
+            let mut w2 = load(p2);
+            let mut w3 = load(p3);
 
-        let mut i = 0;
-        while i + 16 <= shard_len {
-            unsafe {
-                let mut w0 = vld1q_u8(p0.add(i));
-                let mut w1 = vld1q_u8(p1.add(i));
-                let mut w2 = vld1q_u8(p2.add(i));
-                let mut w3 = vld1q_u8(p3.add(i));
+            // Wide level: (w0, w2) and (w1, w3), both with m02.
+            w0 = veorq_u8(w0, mul_vec_inner(w2, m02_lo, m02_hi));
+            w1 = veorq_u8(w1, mul_vec_inner(w3, m02_lo, m02_hi));
+            w2 = veorq_u8(w2, w0);
+            w3 = veorq_u8(w3, w1);
 
-                // Wide level: (w0, w2) and (w1, w3), both with m02.
-                w0 = veorq_u8(w0, mul_vec_inner(w2, m02_lo, m02_hi));
-                w1 = veorq_u8(w1, mul_vec_inner(w3, m02_lo, m02_hi));
-                w2 = veorq_u8(w2, w0);
-                w3 = veorq_u8(w3, w1);
+            // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
+            w0 = veorq_u8(w0, mul_vec_inner(w1, m01_lo, m01_hi));
+            w2 = veorq_u8(w2, mul_vec_inner(w3, m23_lo, m23_hi));
+            w1 = veorq_u8(w1, w0);
+            w3 = veorq_u8(w3, w2);
 
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w0 = veorq_u8(w0, mul_vec_inner(w1, m01_lo, m01_hi));
-                w2 = veorq_u8(w2, mul_vec_inner(w3, m23_lo, m23_hi));
-                w1 = veorq_u8(w1, w0);
-                w3 = veorq_u8(w3, w2);
-
-                vst1q_u8(p0.add(i), w0);
-                vst1q_u8(p1.add(i), w1);
-                vst1q_u8(p2.add(i), w2);
-                vst1q_u8(p3.add(i), w3);
-            }
-            i += 16;
+            store(p0, w0);
+            store(p1, w1);
+            store(p2, w2);
+            store(p3, w3);
         }
 
-        while i < shard_len {
-            let (mut w0, mut w1, mut w2, mut w3) = (s0[i], s1[i], s2[i], s3[i]);
+        for (((x0, x1), x2), x3) in tail0.iter_mut().zip(tail1).zip(tail2).zip(tail3) {
+            let (mut w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
             w0 = w0.add(w2.nibble_mul(m02));
             w1 = w1.add(w3.nibble_mul(m02));
             w2 = w2.add(w0);
@@ -186,74 +147,52 @@ fn butterfly_fwd_dit4<G: Gf2p8>(
             w2 = w2.add(w3.nibble_mul(m23));
             w1 = w1.add(w0);
             w3 = w3.add(w2);
-            s0[i] = w0;
-            s1[i] = w1;
-            s2[i] = w2;
-            s3[i] = w3;
-            i += 1;
+            (*x0, *x1, *x2, *x3) = (w0, w1, w2, w3);
         }
     }
 }
 
-fn butterfly_fwd_dit4_zero<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m23: Multiplier,
-) {
+#[target_feature(enable = "neon")]
+fn butterfly_fwd_dit4_zero<G: Gf2p8>(node: Dit4Node<'_, G>, m23: Multiplier) {
     let (m23_lo, m23_hi) = load_mul_table(m23);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p0 = s0.as_mut_ptr() as *mut u8;
-        let p1 = s1.as_mut_ptr() as *mut u8;
-        let p2 = s2.as_mut_ptr() as *mut u8;
-        let p3 = s3.as_mut_ptr() as *mut u8;
+    for tup in node.split() {
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
+        for [p0, p1, p2, p3] in chunks {
+            let w0 = load(p0);
+            let mut w1 = load(p1);
+            let mut w2 = load(p2);
+            let mut w3 = load(p3);
 
-        let mut i = 0;
-        while i + 16 <= shard_len {
-            unsafe {
-                let w0 = vld1q_u8(p0.add(i));
-                let mut w1 = vld1q_u8(p1.add(i));
-                let mut w2 = vld1q_u8(p2.add(i));
-                let mut w3 = vld1q_u8(p3.add(i));
+            // Wide level: (w0, w2) and (w1, w3), both with m02.
+            w2 = veorq_u8(w2, w0);
+            w3 = veorq_u8(w3, w1);
 
-                // Wide level: (w0, w2) and (w1, w3), both with m02.
-                w2 = veorq_u8(w2, w0);
-                w3 = veorq_u8(w3, w1);
+            // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
+            w2 = veorq_u8(w2, mul_vec_inner(w3, m23_lo, m23_hi));
+            w1 = veorq_u8(w1, w0);
+            w3 = veorq_u8(w3, w2);
 
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w2 = veorq_u8(w2, mul_vec_inner(w3, m23_lo, m23_hi));
-                w1 = veorq_u8(w1, w0);
-                w3 = veorq_u8(w3, w2);
-
-                vst1q_u8(p1.add(i), w1);
-                vst1q_u8(p2.add(i), w2);
-                vst1q_u8(p3.add(i), w3);
-            }
-            i += 16;
+            store(p1, w1);
+            store(p2, w2);
+            store(p3, w3);
         }
 
-        while i < shard_len {
-            let (w0, mut w1, mut w2, mut w3) = (s0[i], s1[i], s2[i], s3[i]);
+        for (((x0, x1), x2), x3) in tail0.iter_mut().zip(tail1).zip(tail2).zip(tail3) {
+            let (w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
             w2 = w2.add(w0);
             w3 = w3.add(w1);
             w2 = w2.add(w3.nibble_mul(m23));
             w1 = w1.add(w0);
             w3 = w3.add(w2);
-            s1[i] = w1;
-            s2[i] = w2;
-            s3[i] = w3;
-            i += 1;
+            (*x1, *x2, *x3) = (w1, w2, w3);
         }
     }
 }
 
+#[target_feature(enable = "neon")]
 fn butterfly_inv_dit4<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
+    node: Dit4Node<'_, G>,
     m01: Multiplier,
     m23: Multiplier,
     m02: Multiplier,
@@ -262,42 +201,34 @@ fn butterfly_inv_dit4<G: Gf2p8>(
     let (m01_lo, m01_hi) = load_mul_table(m01);
     let (m23_lo, m23_hi) = load_mul_table(m23);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p0 = s0.as_mut_ptr() as *mut u8;
-        let p1 = s1.as_mut_ptr() as *mut u8;
-        let p2 = s2.as_mut_ptr() as *mut u8;
-        let p3 = s3.as_mut_ptr() as *mut u8;
+    for tup in node.split() {
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
+        for [p0, p1, p2, p3] in chunks {
+            let mut w0 = load(p0);
+            let mut w1 = load(p1);
+            let mut w2 = load(p2);
+            let mut w3 = load(p3);
 
-        let mut i = 0;
-        while i + 16 <= shard_len {
-            unsafe {
-                let mut w0 = vld1q_u8(p0.add(i));
-                let mut w1 = vld1q_u8(p1.add(i));
-                let mut w2 = vld1q_u8(p2.add(i));
-                let mut w3 = vld1q_u8(p3.add(i));
+            // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
+            w3 = veorq_u8(w3, w2);
+            w1 = veorq_u8(w1, w0);
+            w2 = veorq_u8(w2, mul_vec_inner(w3, m23_lo, m23_hi));
+            w0 = veorq_u8(w0, mul_vec_inner(w1, m01_lo, m01_hi));
 
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w3 = veorq_u8(w3, w2);
-                w1 = veorq_u8(w1, w0);
-                w2 = veorq_u8(w2, mul_vec_inner(w3, m23_lo, m23_hi));
-                w0 = veorq_u8(w0, mul_vec_inner(w1, m01_lo, m01_hi));
+            // Wide level: (w0, w2) and (w1, w3), both with m02.
+            w3 = veorq_u8(w3, w1);
+            w2 = veorq_u8(w2, w0);
+            w1 = veorq_u8(w1, mul_vec_inner(w3, m02_lo, m02_hi));
+            w0 = veorq_u8(w0, mul_vec_inner(w2, m02_lo, m02_hi));
 
-                // Wide level: (w0, w2) and (w1, w3), both with m02.
-                w3 = veorq_u8(w3, w1);
-                w2 = veorq_u8(w2, w0);
-                w1 = veorq_u8(w1, mul_vec_inner(w3, m02_lo, m02_hi));
-                w0 = veorq_u8(w0, mul_vec_inner(w2, m02_lo, m02_hi));
-
-                vst1q_u8(p0.add(i), w0);
-                vst1q_u8(p1.add(i), w1);
-                vst1q_u8(p2.add(i), w2);
-                vst1q_u8(p3.add(i), w3);
-            }
-            i += 16;
+            store(p0, w0);
+            store(p1, w1);
+            store(p2, w2);
+            store(p3, w3);
         }
 
-        while i < shard_len {
-            let (mut w0, mut w1, mut w2, mut w3) = (s0[i], s1[i], s2[i], s3[i]);
+        for (((x0, x1), x2), x3) in tail0.iter_mut().zip(tail1).zip(tail2).zip(tail3) {
+            let (mut w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
             w3 = w3.add(w2);
             w1 = w1.add(w0);
             w2 = w2.add(w3.nibble_mul(m23));
@@ -306,142 +237,100 @@ fn butterfly_inv_dit4<G: Gf2p8>(
             w2 = w2.add(w0);
             w1 = w1.add(w3.nibble_mul(m02));
             w0 = w0.add(w2.nibble_mul(m02));
-            s0[i] = w0;
-            s1[i] = w1;
-            s2[i] = w2;
-            s3[i] = w3;
-            i += 1;
+            (*x0, *x1, *x2, *x3) = (w0, w1, w2, w3);
         }
     }
 }
 
-fn butterfly_inv_dit4_zero<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m23: Multiplier,
-) {
+#[target_feature(enable = "neon")]
+fn butterfly_inv_dit4_zero<G: Gf2p8>(node: Dit4Node<'_, G>, m23: Multiplier) {
     let (m23_lo, m23_hi) = load_mul_table(m23);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p0 = s0.as_mut_ptr() as *mut u8;
-        let p1 = s1.as_mut_ptr() as *mut u8;
-        let p2 = s2.as_mut_ptr() as *mut u8;
-        let p3 = s3.as_mut_ptr() as *mut u8;
+    for tup in node.split() {
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
+        for [p0, p1, p2, p3] in chunks {
+            let w0 = load(p0);
+            let mut w1 = load(p1);
+            let mut w2 = load(p2);
+            let mut w3 = load(p3);
 
-        let mut i = 0;
-        while i + 16 <= shard_len {
-            unsafe {
-                let w0 = vld1q_u8(p0.add(i));
-                let mut w1 = vld1q_u8(p1.add(i));
-                let mut w2 = vld1q_u8(p2.add(i));
-                let mut w3 = vld1q_u8(p3.add(i));
+            // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
+            w3 = veorq_u8(w3, w2);
+            w1 = veorq_u8(w1, w0);
+            w2 = veorq_u8(w2, mul_vec_inner(w3, m23_lo, m23_hi));
 
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w3 = veorq_u8(w3, w2);
-                w1 = veorq_u8(w1, w0);
-                w2 = veorq_u8(w2, mul_vec_inner(w3, m23_lo, m23_hi));
+            // Wide level: (w0, w2) and (w1, w3), both with m02.
+            w3 = veorq_u8(w3, w1);
+            w2 = veorq_u8(w2, w0);
 
-                // Wide level: (w0, w2) and (w1, w3), both with m02.
-                w3 = veorq_u8(w3, w1);
-                w2 = veorq_u8(w2, w0);
-
-                vst1q_u8(p1.add(i), w1);
-                vst1q_u8(p2.add(i), w2);
-                vst1q_u8(p3.add(i), w3);
-            }
-            i += 16;
+            store(p1, w1);
+            store(p2, w2);
+            store(p3, w3);
         }
 
-        while i < shard_len {
-            let (w0, mut w1, mut w2, mut w3) = (s0[i], s1[i], s2[i], s3[i]);
+        for (((x0, x1), x2), x3) in tail0.iter_mut().zip(tail1).zip(tail2).zip(tail3) {
+            let (w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
             w3 = w3.add(w2);
             w1 = w1.add(w0);
             w2 = w2.add(w3.nibble_mul(m23));
             w3 = w3.add(w1);
             w2 = w2.add(w0);
-            s1[i] = w1;
-            s2[i] = w2;
-            s3[i] = w3;
-            i += 1;
+            (*x1, *x2, *x3) = (w1, w2, w3);
         }
     }
 }
 
-fn scale<G: Gf2p8>(src: &[G], dst: &mut [G], len: usize, m: Multiplier) {
-    let mut i = 0;
+#[target_feature(enable = "neon")]
+fn scale<G: Gf2p8>(src: &[G], dst: &mut [G], m: Multiplier) {
+    debug_assert_eq!(src.len(), dst.len());
     let (m_lo, m_hi) = load_mul_table(m);
 
-    {
-        let src = src.as_ptr() as *const u8;
-        let dst = dst.as_mut_ptr() as *mut u8;
-        while i + 16 <= len {
-            unsafe {
-                let v = vld1q_u8(src.add(i));
-                let r = mul_vec_inner(v, m_lo, m_hi);
-                vst1q_u8(dst.add(i), r);
-            }
-            i += 16;
-        }
+    let (src_chunks, src_tail) = src.as_chunks::<W>();
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
+
+    for (s, d) in src_chunks.iter().zip(dst_chunks) {
+        store(d, mul_vec_inner(load(s), m_lo, m_hi));
     }
-    while i < len {
-        let x = src[i];
-        let r = x.nibble_mul(m);
-        dst[i] = r;
-        i += 1;
+    for (x, y) in src_tail.iter().zip(dst_tail) {
+        *y = x.nibble_mul(m);
     }
 }
 
-fn scale_add<G: Gf2p8>(src: &[G], dst: &mut [G], len: usize, m: Multiplier) {
-    let mut i = 0;
+#[target_feature(enable = "neon")]
+fn scale_add<G: Gf2p8>(src: &[G], dst: &mut [G], m: Multiplier) {
+    debug_assert_eq!(src.len(), dst.len());
     let (m_lo, m_hi) = load_mul_table(m);
 
-    {
-        let src = src.as_ptr() as *const u8;
-        let dst = dst.as_mut_ptr() as *mut u8;
-        while i + 16 <= len {
-            unsafe {
-                let v = vld1q_u8(src.add(i));
-                let mut w = vld1q_u8(dst.add(i));
-                let r = mul_vec_inner(v, m_lo, m_hi);
-                w = veorq_u8(w, r);
-                vst1q_u8(dst.add(i), w);
-            }
-            i += 16;
-        }
+    let (src_chunks, src_tail) = src.as_chunks::<W>();
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
+
+    for (s, d) in src_chunks.iter().zip(dst_chunks) {
+        let mut w = load(d);
+        let r = mul_vec_inner(load(s), m_lo, m_hi);
+        w = veorq_u8(w, r);
+        store(d, w);
     }
-    while i < len {
-        let x = src[i];
+    for (x, y) in src_tail.iter().zip(dst_tail) {
         let r = x.nibble_mul(m);
-        dst[i] = dst[i].add(r);
-        i += 1;
+        *y = y.add(r);
     }
 }
 
-fn scale_in_place<G: Gf2p8>(dst: &mut [G], len: usize, m: Multiplier) {
-    let mut i = 0;
+#[target_feature(enable = "neon")]
+fn scale_in_place<G: Gf2p8>(dst: &mut [G], m: Multiplier) {
     let (m_lo, m_hi) = load_mul_table(m);
 
-    {
-        let dst = dst.as_mut_ptr() as *mut u8;
-        while i + 16 <= len {
-            unsafe {
-                let v = vld1q_u8(dst.add(i));
-                let r = mul_vec_inner(v, m_lo, m_hi);
-                vst1q_u8(dst.add(i), r);
-            }
-            i += 16;
-        }
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
+
+    for d in dst_chunks {
+        store(d, mul_vec_inner(load(d), m_lo, m_hi));
     }
-    while i < len {
-        let x = dst[i];
-        let r = x.nibble_mul(m);
-        dst[i] = r;
-        i += 1;
+    for y in dst_tail {
+        *y = y.nibble_mul(m);
     }
 }
 
+#[target_feature(enable = "neon")]
 fn fft_sharded_dit4_inner_tail_cantor(
     shards: &mut [Gf2p8_11d],
     shard_len: usize,
@@ -516,6 +405,7 @@ fn fft_sharded_dit4_inner_tail_cantor(
     }
 }
 
+#[target_feature(enable = "neon")]
 fn fft_sharded_dit4_outer_tail_cantor(
     shards: &mut [Gf2p8_11d],
     shard_len: usize,
@@ -590,6 +480,7 @@ fn fft_sharded_dit4_outer_tail_cantor(
     }
 }
 
+#[target_feature(enable = "neon")]
 fn ifft_sharded_dit4_outer_tail_cantor(
     shards: &mut [Gf2p8_11d],
     shard_len: usize,
@@ -718,6 +609,7 @@ fn ifft_sharded_dit4_outer_tail_cantor(
     }
 }
 
+#[target_feature(enable = "neon")]
 fn fft_sharded_dit4_inner_tail_standard(
     shards: &mut [Gf2p8_11d],
     shard_len: usize,
@@ -792,6 +684,7 @@ fn fft_sharded_dit4_inner_tail_standard(
     }
 }
 
+#[target_feature(enable = "neon")]
 fn fft_sharded_dit4_outer_tail_standard(
     shards: &mut [Gf2p8_11d],
     shard_len: usize,
@@ -866,6 +759,7 @@ fn fft_sharded_dit4_outer_tail_standard(
     }
 }
 
+#[target_feature(enable = "neon")]
 fn ifft_sharded_dit4_outer_tail_standard(
     shards: &mut [Gf2p8_11d],
     shard_len: usize,
@@ -998,7 +892,7 @@ fn ifft_sharded_dit4_outer_tail_standard(
 pub struct NeonKernel<G: Gf2p8Lut, B: SubspaceBasisLut<G>>(PhantomData<(G, B)>);
 
 impl Kernel<Gf2p8_11d, CantorBasisLut11d> for NeonKernel<Gf2p8_11d, CantorBasisLut11d> {
-    const ALIGN: usize = 16;
+    const ALIGN: usize = W;
 
     type Multiplier = Multiplier;
 
@@ -1012,72 +906,63 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for NeonKernel<Gf2p8_11d, CantorBasisL
         m[0][1] == 0
     }
 
-    fn butterfly_fwd_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
-        butterfly_fwd_dit2(shards, shard_len, base, d, m);
+    fn butterfly_fwd_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_fwd_dit2(node, m);
+        }
     }
 
-    fn butterfly_fwd_dit2_zero(shards: &mut [Gf2p8_11d], shard_len: usize, base: usize, d: usize) {
-        butterfly_fwd_dit2_zero(shards, shard_len, base, d);
+    fn butterfly_fwd_dit2_zero(node: Dit2Node<'_, Gf2p8_11d>) {
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_fwd_dit2_zero(node);
+        }
     }
 
     fn butterfly_fwd_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
-        butterfly_fwd_dit4(shards, shard_len, base, d, m01, m23, m02);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_fwd_dit4(node, m01, m23, m02);
+        }
     }
 
-    fn butterfly_fwd_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
-        butterfly_fwd_dit4_zero(shards, shard_len, base, d, m23);
+    fn butterfly_fwd_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_fwd_dit4_zero(node, m23);
+        }
     }
 
-    fn butterfly_inv_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
-        butterfly_inv_dit2(shards, shard_len, base, d, m);
+    fn butterfly_inv_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_inv_dit2(node, m);
+        }
     }
 
     fn butterfly_inv_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
-        butterfly_inv_dit4(shards, shard_len, base, d, m01, m23, m02);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_inv_dit4(node, m01, m23, m02);
+        }
     }
 
-    fn butterfly_inv_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
-        butterfly_inv_dit4_zero(shards, shard_len, base, d, m23);
+    fn butterfly_inv_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_inv_dit4_zero(node, m23);
+        }
     }
 
     fn fft_sharded_dit4_inner_tail(
@@ -1086,7 +971,10 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for NeonKernel<Gf2p8_11d, CantorBasisL
         k: u8,
         coords: usize,
     ) {
-        fft_sharded_dit4_inner_tail_cantor(shards, shard_len, k, coords);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            fft_sharded_dit4_inner_tail_cantor(shards, shard_len, k, coords);
+        }
     }
 
     fn fft_sharded_dit4_outer_tail(
@@ -1095,7 +983,10 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for NeonKernel<Gf2p8_11d, CantorBasisL
         k: u8,
         coords: usize,
     ) {
-        fft_sharded_dit4_outer_tail_cantor(shards, shard_len, k, coords);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            fft_sharded_dit4_outer_tail_cantor(shards, shard_len, k, coords);
+        }
     }
 
     fn ifft_sharded_dit4_outer_tail(
@@ -1104,37 +995,51 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for NeonKernel<Gf2p8_11d, CantorBasisL
         k: u8,
         coords: usize,
     ) {
-        ifft_sharded_dit4_outer_tail_cantor(shards, shard_len, k, coords);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            ifft_sharded_dit4_outer_tail_cantor(shards, shard_len, k, coords);
+        }
     }
 
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
-        scale(src, dst, dst.len(), m);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            scale(src, dst, m);
+        }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
-        scale_add(src, dst, dst.len(), m);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            scale_add(src, dst, m);
+        }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
-        scale_in_place(dst, dst.len(), m);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            scale_in_place(dst, m);
+        }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = &NIBBLE_MUL_BY_LOG[log_m.0 as usize];
-        scale(src, dst, dst.len(), m);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe { scale(src, dst, m) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = &NIBBLE_MUL_BY_LOG[log_m.0 as usize];
-        scale_in_place(dst, dst.len(), m);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe { scale_in_place(dst, m) };
     }
 }
 
 impl Kernel<Gf2p8_11d, StandardBasisLut11d> for NeonKernel<Gf2p8_11d, StandardBasisLut11d> {
-    const ALIGN: usize = 16;
+    const ALIGN: usize = W;
 
     type Multiplier = Multiplier;
 
@@ -1148,72 +1053,63 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for NeonKernel<Gf2p8_11d, StandardBa
         m[0][1] == 0
     }
 
-    fn butterfly_fwd_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
-        butterfly_fwd_dit2(shards, shard_len, base, d, m);
+    fn butterfly_fwd_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_fwd_dit2(node, m);
+        }
     }
 
-    fn butterfly_fwd_dit2_zero(shards: &mut [Gf2p8_11d], shard_len: usize, base: usize, d: usize) {
-        butterfly_fwd_dit2_zero(shards, shard_len, base, d);
+    fn butterfly_fwd_dit2_zero(node: Dit2Node<'_, Gf2p8_11d>) {
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_fwd_dit2_zero(node);
+        }
     }
 
     fn butterfly_fwd_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
-        butterfly_fwd_dit4(shards, shard_len, base, d, m01, m23, m02);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_fwd_dit4(node, m01, m23, m02);
+        }
     }
 
-    fn butterfly_fwd_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
-        butterfly_fwd_dit4_zero(shards, shard_len, base, d, m23);
+    fn butterfly_fwd_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_fwd_dit4_zero(node, m23);
+        }
     }
 
-    fn butterfly_inv_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
-        butterfly_inv_dit2(shards, shard_len, base, d, m);
+    fn butterfly_inv_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_inv_dit2(node, m);
+        }
     }
 
     fn butterfly_inv_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
-        butterfly_inv_dit4(shards, shard_len, base, d, m01, m23, m02);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_inv_dit4(node, m01, m23, m02);
+        }
     }
 
-    fn butterfly_inv_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
-        butterfly_inv_dit4_zero(shards, shard_len, base, d, m23);
+    fn butterfly_inv_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            butterfly_inv_dit4_zero(node, m23);
+        }
     }
 
     fn fft_sharded_dit4_inner_tail(
@@ -1222,7 +1118,10 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for NeonKernel<Gf2p8_11d, StandardBa
         k: u8,
         coords: usize,
     ) {
-        fft_sharded_dit4_inner_tail_standard(shards, shard_len, k, coords);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            fft_sharded_dit4_inner_tail_cantor(shards, shard_len, k, coords);
+        }
     }
 
     fn fft_sharded_dit4_outer_tail(
@@ -1231,7 +1130,10 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for NeonKernel<Gf2p8_11d, StandardBa
         k: u8,
         coords: usize,
     ) {
-        fft_sharded_dit4_outer_tail_standard(shards, shard_len, k, coords);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            fft_sharded_dit4_outer_tail_cantor(shards, shard_len, k, coords);
+        }
     }
 
     fn ifft_sharded_dit4_outer_tail(
@@ -1240,31 +1142,45 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for NeonKernel<Gf2p8_11d, StandardBa
         k: u8,
         coords: usize,
     ) {
-        ifft_sharded_dit4_outer_tail_standard(shards, shard_len, k, coords);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            ifft_sharded_dit4_outer_tail_cantor(shards, shard_len, k, coords);
+        }
     }
 
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
-        scale(src, dst, dst.len(), m);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            scale(src, dst, m);
+        }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
-        scale_add(src, dst, dst.len(), m);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            scale_add(src, dst, m);
+        }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let m = &NIBBLE_MUL_TABLE[scalar.into_usize()];
-        scale_in_place(dst, dst.len(), m);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe {
+            scale_in_place(dst, m);
+        }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = &NIBBLE_MUL_BY_LOG[log_m.0 as usize];
-        scale(src, dst, dst.len(), m);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe { scale(src, dst, m) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = &NIBBLE_MUL_BY_LOG[log_m.0 as usize];
-        scale_in_place(dst, dst.len(), m);
+        // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
+        unsafe { scale_in_place(dst, m) };
     }
 }

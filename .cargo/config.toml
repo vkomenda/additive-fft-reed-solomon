@@ -1,5 +1,5 @@
-[build]
-# Compile for this machine's CPU, so all the SIMD kernels enabled by its target features
-# (e.g. AVX-512 + GFNI) are built, tested and benchmarked, not just the baseline. CI and portable
-# builds shall set RUSTFLAGS explicitly to override this.
+[target.x86_64-unknown-linux-gnu]
+# Compile for the x86 development machine's CPU, so all the SIMD kernels enabled by its target
+# features (e.g. AVX-512 + GFNI) are built, tested and benchmarked, not just the baseline. CI and
+# portable builds shall set RUSTFLAGS explicitly to override this.
 rustflags = ["-C", "target-cpu=native"]
