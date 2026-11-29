@@ -59,12 +59,14 @@ impl SubspaceBasisLut<Gf2p8_11d> for CantorBasisLut11d {
 
     fn log_walsh_lut(k: u8) -> &'static [Z255] {
         let n = 1usize << k;
+        // SAFETY:
         unsafe {
             &*(&generated::cantor::LOG_WALSH_TABLE[n - 2..2 * n - 2] as *const _ as *const [Z255])
         }
     }
 
     fn subspace_poly_deriv_lut() -> &'static [Gf2p8_11d; 8] {
+        // SAFETY: Gf2p8_11d is a transparent u8 and SUBSPACE_POLY_DERIVS has 8 elements.
         unsafe { &*(&generated::cantor::SUBSPACE_POLY_DERIVS as *const _ as *const [Gf2p8_11d; 8]) }
     }
 
@@ -95,6 +97,7 @@ impl SubspaceBasisLut<Gf2p8_11d> for StandardBasisLut11d {
 
     fn log_walsh_lut(k: u8) -> &'static [Z255] {
         let n = 1usize << k;
+        // SAFETY:
         unsafe {
             &*(&generated::standard::LOG_WALSH_TABLE[n - 2..2 * n - 2] as *const _
                 as *const [Z255])
@@ -102,6 +105,7 @@ impl SubspaceBasisLut<Gf2p8_11d> for StandardBasisLut11d {
     }
 
     fn subspace_poly_deriv_lut() -> &'static [Gf2p8_11d; 8] {
+        // SAFETY: Gf2p8_11d is a transparent u8 and SUBSPACE_POLY_DERIVS has 8 elements.
         unsafe {
             &*(&generated::standard::SUBSPACE_POLY_DERIVS as *const _ as *const [Gf2p8_11d; 8])
         }

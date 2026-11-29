@@ -1120,7 +1120,7 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for NeonKernel<Gf2p8_11d, StandardBa
     ) {
         // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
         unsafe {
-            fft_sharded_dit4_inner_tail_cantor(shards, shard_len, k, coords);
+            fft_sharded_dit4_inner_tail_standard(shards, shard_len, k, coords);
         }
     }
 
@@ -1132,7 +1132,7 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for NeonKernel<Gf2p8_11d, StandardBa
     ) {
         // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
         unsafe {
-            fft_sharded_dit4_outer_tail_cantor(shards, shard_len, k, coords);
+            fft_sharded_dit4_outer_tail_standard(shards, shard_len, k, coords);
         }
     }
 
@@ -1144,7 +1144,7 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for NeonKernel<Gf2p8_11d, StandardBa
     ) {
         // SAFETY: Requires AArch64 NEON and compiles only when AArch64 NEON is enabled.
         unsafe {
-            ifft_sharded_dit4_outer_tail_cantor(shards, shard_len, k, coords);
+            ifft_sharded_dit4_outer_tail_standard(shards, shard_len, k, coords);
         }
     }
 
