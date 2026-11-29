@@ -23,8 +23,8 @@ fn fft_sharded_zero_padded_matches_fft_sharded_rec() {
             b[support * SHARD_LEN..].fill(Gf2p8_11d::from(0xaa));
 
             let beta = Gf2p8_11d::zero();
-            fft_sharded_recursive::<_, B>(&mut a, SHARD_LEN, k, beta);
-            fft_sharded_zero_padded_recursive::<_, B>(&mut b, SHARD_LEN, k, beta, log_support);
+            B::fft_sharded_recursive(&mut a, SHARD_LEN, k, beta);
+            B::fft_sharded_zero_padded_recursive(&mut b, SHARD_LEN, k, beta, log_support);
 
             assert_eq!(a, b, "k={k} log_support={log_support}");
         }
@@ -51,7 +51,7 @@ fn unrolled_fft_sharded_zero_padded_matches_fft_sharded_rec() {
             let mut b = a.clone();
             b[support * SHARD_LEN..].fill(Gf2p8_11d::from(0xaa));
 
-            fft_sharded_recursive::<_, B>(&mut a, SHARD_LEN, k, Gf2p8_11d::zero());
+            B::fft_sharded_recursive(&mut a, SHARD_LEN, k, Gf2p8_11d::zero());
             LutKernel::<_, B>::fft_sharded_zero_padded(&mut b, SHARD_LEN, k, log_support);
 
             assert_eq!(a, b);
@@ -115,7 +115,7 @@ fn fft_sharded_dit4_matches_fft_sharded_rec() {
         });
         let mut b = a.clone();
 
-        fft_sharded_recursive::<_, B>(&mut a, SHARD_LEN, k, beta);
+        B::fft_sharded_recursive(&mut a, SHARD_LEN, k, beta);
         LutKernel::<_, B>::fft_sharded_dit4(&mut b, SHARD_LEN, k, beta);
 
         assert_eq!(a, b, "k={k}");
@@ -139,7 +139,7 @@ fn ifft_sharded_dit4_matches_ifft_sharded_rec() {
         });
         let mut b = a.clone();
 
-        ifft_sharded_recursive::<_, B>(&mut a, SHARD_LEN, k, beta);
+        B::ifft_sharded_recursive(&mut a, SHARD_LEN, k, beta);
         LutKernel::<_, B>::ifft_sharded_dit4(&mut b, SHARD_LEN, k, beta);
 
         assert_eq!(a, b, "k={k}");

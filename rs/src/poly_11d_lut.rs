@@ -149,15 +149,13 @@ mod tests {
         const DEGREE_A: usize = 3;
         const DEGREE_B: usize = 5;
 
-        let basis = CantorBasisLut11d;
-
         let mut a = [0.into(); FIELD_SIZE];
         a[DEGREE_A] = 1.into();
 
         let mut b = [0.into(); FIELD_SIZE];
         b[DEGREE_B] = 1.into();
 
-        let result = basis.poly_mul_lnh(&a, &b);
+        let result = CantorBasisLut11d::poly_mul_lnh(&a, &b);
 
         assert_eq!(result.degree().unwrap(), DEGREE_A + DEGREE_B);
     }

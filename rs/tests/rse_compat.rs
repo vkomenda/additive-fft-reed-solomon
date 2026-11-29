@@ -11,8 +11,8 @@ pub use additive_fft_reed_solomon::unstable::Sse2Kernel;
 #[cfg(target_feature = "ssse3")]
 pub use additive_fft_reed_solomon::unstable::Ssse3Kernel;
 use additive_fft_reed_solomon::{
-    Gf2p8, Gf2p8_11d, StandardBasisLut11d,
-    unstable::{CodecStandard, Kernel, LutKernel},
+    Gf2p8, Gf2p8_11d,
+    unstable::{CodecStandard, Kernel, LutKernel, StandardBasisLut11d},
 };
 
 const DATA: usize = 32;

@@ -1,4 +1,4 @@
-use super::{Kernel, lut_kernel};
+use super::Kernel;
 use crate::gf2p8lut::SubspaceBasisLut;
 use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d};
 
@@ -54,7 +54,7 @@ pub(super) fn fft_matches_lut<K: Kernel<Gf2p8_11d, B>, B: SubspaceBasisLut<Gf2p8
             let mut expected = make_shards(n, shard_len);
             let mut actual = expected.clone();
 
-            lut_kernel::ifft_sharded_recursive::<_, B>(&mut expected, shard_len, k, beta);
+            B::ifft_sharded_recursive(&mut expected, shard_len, k, beta);
             K::ifft_sharded(&mut actual, shard_len, k, coords);
 
             assert_eq!(expected, actual, "k={k} shard_len={shard_len}");
@@ -74,7 +74,7 @@ pub(super) fn ifft_matches_lut<K: Kernel<Gf2p8_11d, B>, B: SubspaceBasisLut<Gf2p
             let mut expected = make_shards(n, shard_len);
             let mut actual = expected.clone();
 
-            lut_kernel::ifft_sharded_recursive::<_, B>(&mut expected, shard_len, k, beta);
+            B::ifft_sharded_recursive(&mut expected, shard_len, k, beta);
             K::ifft_sharded(&mut actual, shard_len, k, coords);
 
             assert_eq!(expected, actual, "k={k} shard_len={shard_len}");
@@ -93,7 +93,7 @@ pub(super) fn ifft_then_fft_is_identity<K: Kernel<Gf2p8_11d, B>, B: SubspaceBasi
             let mut expected = make_shards(n, shard_len);
             let mut actual = expected.clone();
 
-            lut_kernel::ifft_sharded_recursive::<_, B>(&mut expected, shard_len, k, beta);
+            B::ifft_sharded_recursive(&mut expected, shard_len, k, beta);
             K::ifft_sharded(&mut actual, shard_len, k, coords);
 
             assert_eq!(expected, actual, "k={k} shard_len={shard_len}");
