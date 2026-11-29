@@ -803,12 +803,14 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for GfniKernel<Gf2p8_11d, CantorBasisL
     }
 
     fn butterfly_fwd_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_fwd_dit2(node, m);
         }
     }
 
     fn butterfly_fwd_dit2_zero(node: Dit2Node<'_, Gf2p8_11d>) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_fwd_dit2_zero(node);
         }
@@ -820,18 +822,21 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for GfniKernel<Gf2p8_11d, CantorBasisL
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_fwd_dit4(node, m01, m23, m02);
         }
     }
 
     fn butterfly_fwd_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_fwd_dit4_zero(node, m23);
         }
     }
 
     fn butterfly_inv_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_inv_dit2(node, m);
         }
@@ -843,12 +848,14 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for GfniKernel<Gf2p8_11d, CantorBasisL
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_inv_dit4(node, m01, m23, m02);
         }
     }
 
     fn butterfly_inv_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_inv_dit4_zero(node, m23);
         }
@@ -860,6 +867,7 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for GfniKernel<Gf2p8_11d, CantorBasisL
         k: u8,
         coords: usize,
     ) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             fft_sharded_dit4_inner_tail_cantor(shards, shard_len, k, coords);
         }
@@ -871,6 +879,7 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for GfniKernel<Gf2p8_11d, CantorBasisL
         k: u8,
         coords: usize,
     ) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             fft_sharded_dit4_outer_tail_cantor(shards, shard_len, k, coords);
         }
@@ -882,6 +891,7 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for GfniKernel<Gf2p8_11d, CantorBasisL
         k: u8,
         coords: usize,
     ) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             ifft_sharded_dit4_outer_tail_cantor(shards, shard_len, k, coords);
         }
@@ -889,26 +899,31 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for GfniKernel<Gf2p8_11d, CantorBasisL
 
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe { scale(src, dst, mat) }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe { scale_add(src, dst, mat) }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe { scale_in_place(dst, mat) }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe { scale(src, dst, m) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe { scale_in_place(dst, m) };
     }
 }
@@ -929,12 +944,14 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for GfniKernel<Gf2p8_11d, StandardBa
     }
 
     fn butterfly_fwd_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_fwd_dit2(node, m);
         }
     }
 
     fn butterfly_fwd_dit2_zero(node: Dit2Node<'_, Gf2p8_11d>) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_fwd_dit2_zero(node);
         }
@@ -946,18 +963,21 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for GfniKernel<Gf2p8_11d, StandardBa
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_fwd_dit4(node, m01, m23, m02);
         }
     }
 
     fn butterfly_fwd_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_fwd_dit4_zero(node, m23);
         }
     }
 
     fn butterfly_inv_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_inv_dit2(node, m);
         }
@@ -969,12 +989,14 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for GfniKernel<Gf2p8_11d, StandardBa
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_inv_dit4(node, m01, m23, m02);
         }
     }
 
     fn butterfly_inv_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             butterfly_inv_dit4_zero(node, m23);
         }
@@ -986,6 +1008,7 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for GfniKernel<Gf2p8_11d, StandardBa
         k: u8,
         coords: usize,
     ) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             fft_sharded_dit4_inner_tail_standard(shards, shard_len, k, coords);
         }
@@ -997,6 +1020,7 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for GfniKernel<Gf2p8_11d, StandardBa
         k: u8,
         coords: usize,
     ) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             fft_sharded_dit4_outer_tail_standard(shards, shard_len, k, coords);
         }
@@ -1008,6 +1032,7 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for GfniKernel<Gf2p8_11d, StandardBa
         k: u8,
         coords: usize,
     ) {
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe {
             ifft_sharded_dit4_outer_tail_standard(shards, shard_len, k, coords);
         }
@@ -1015,26 +1040,31 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for GfniKernel<Gf2p8_11d, StandardBa
 
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe { scale(src, dst, mat) }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe { scale_add(src, dst, mat) }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe { scale_in_place(dst, mat) }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe { scale(src, dst, m) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
+        // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
         unsafe { scale_in_place(dst, m) };
     }
 }
