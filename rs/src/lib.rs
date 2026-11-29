@@ -20,10 +20,8 @@ mod aliases {
 #[doc(hidden)]
 pub mod unstable {
     pub use crate::aliases::{CodecCantor, CodecStandard};
-    pub use crate::codec::ShardLayout;
+    pub use crate::codec::{Codec, LocatorLogEvals, ParityFirst, ParityLast, ShardLayout};
     pub use crate::gf2p8lut::SubspaceBasisLut;
-    pub use crate::kernel::{Kernel, lut_kernel::LutKernel};
-
     #[cfg(target_feature = "avx2")]
     pub use crate::kernel::avx2_kernel::Avx2Kernel;
     #[cfg(avx512_gfni)]
@@ -34,6 +32,8 @@ pub mod unstable {
     pub use crate::kernel::sse2_kernel::Sse2Kernel;
     #[cfg(target_feature = "ssse3")]
     pub use crate::kernel::ssse3_kernel::Ssse3Kernel;
+    pub use crate::kernel::{Kernel, lut_kernel::LutKernel};
+    pub use crate::poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d};
 }
 
 use aliases::{CodecCantor, CodecStandard};
@@ -48,10 +48,9 @@ use kernel::neon_kernel::NeonKernel;
 use kernel::sse2_kernel::Sse2Kernel;
 #[cfg(target_feature = "ssse3")]
 use kernel::ssse3_kernel::Ssse3Kernel;
+use poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d};
 
 pub use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d};
-pub use codec::{Codec, ParityFirst, ParityLast};
-pub use poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d};
 
 /// Reed-Solomon codec interface type with precomputed lookup tables.
 ///

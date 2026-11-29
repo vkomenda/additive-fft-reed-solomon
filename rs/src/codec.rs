@@ -648,7 +648,11 @@ where
         true
     }
 
-    pub fn locator_log_evals(&self, erasure_positions: &[u8], n_log: u8) -> [Z255; FIELD_SIZE] {
+    pub(crate) fn locator_log_evals(
+        &self,
+        erasure_positions: &[u8],
+        n_log: u8,
+    ) -> [Z255; FIELD_SIZE] {
         let n = 1usize << n_log;
         let mut ev = [Z255(0); FIELD_SIZE];
         for &pos in erasure_positions {
@@ -726,6 +730,25 @@ where
         }
 
         true
+    }
+}
+
+/// Codec internals exposed for benchmarks. Not public API.
+#[cfg(feature = "unstable-internals")]
+pub trait LocatorLogEvals {
+    fn locator_log_evals(&self, erasure_positions: &[u8], n_log: u8) -> [Z255; FIELD_SIZE];
+}
+
+#[cfg(feature = "unstable-internals")]
+impl<G, B, K, L, const N: usize, const T: usize> LocatorLogEvals for Codec<G, B, K, L, N, T>
+where
+    G: Gf2p8Lut,
+    B: SubspaceBasisLut<G> + Default,
+    K: Kernel<G, B>,
+    L: ShardLayout,
+{
+    fn locator_log_evals(&self, erasure_positions: &[u8], n_log: u8) -> [Z255; FIELD_SIZE] {
+        Codec::locator_log_evals(self, erasure_positions, n_log)
     }
 }
 

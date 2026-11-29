@@ -11,14 +11,6 @@ pub trait PolySliceArith<G: Gf2p8>: AsRef<[G]> {
             .find(|(_, c)| **c != G::zero())
             .map(|(i, _)| i)
     }
-
-    fn leading_coeff(&self) -> G {
-        let coeffs = self.as_ref();
-        coeffs
-            .get(self.degree().unwrap_or(0))
-            .copied()
-            .unwrap_or(G::zero())
-    }
 }
 
 impl<G: Gf2p8Lut, T: AsRef<[G]>> PolySliceArith<G> for T {}
@@ -71,34 +63,6 @@ pub mod poly {
         let mut out = [G::zero(); N];
         out[shift..].copy_from_slice(&p[..N - shift]);
         out
-    }
-
-    /// Derivative in the LNH basis based on Eq 82
-    pub fn deriv_lnh<G: Gf2p8Lut, const N: usize>(coeffs: &[G; N]) -> [G; N] {
-        let mut res = [G::zero(); N];
-
-        let n = coeffs.len();
-        if n <= 1 {
-            return res;
-        }
-
-        res[..n].copy_from_slice(coeffs);
-
-        let m = n.trailing_zeros() as usize;
-
-        for j in 1..=m {
-            let half = 1 << (j - 1);
-            let step = 1 << j;
-            for start in (0..n).step_by(step) {
-                for i in 0..half {
-                    // Eq 82 simplified: The derivative of the upper half
-                    // interacts with the subspace derivative.
-                    res[start + i] = res[start + i].add(res[start + i + half]);
-                }
-            }
-        }
-
-        res
     }
 }
 
@@ -253,31 +217,6 @@ pub trait SubspaceBasisPolyArith<G: Gf2p8Lut, const N: usize>:
             );
         }
 
-        Some((q, r))
-    }
-
-    /// Division in the monomial basis.
-    /// s_t(x) = q_t(x) * s(x) + r_t(x)
-    fn poly_div_mon(&self, a: &[G], b: &[G]) -> Option<([G; N], [G; N])> {
-        let a_deg = if let Some(deg) = a.degree() {
-            deg
-        } else {
-            return Some(([G::zero(); N], [G::zero(); N]));
-        };
-
-        let mut r = [G::zero(); N];
-        r.copy_from_slice(a);
-        let mut q = [G::zero(); N];
-        let b_deg = b.degree()?;
-        let b_lc_inv = b[b_deg].inv_lut();
-
-        for i in (b_deg..a_deg + 1).rev() {
-            let factor = r[i].mul(b_lc_inv);
-            q[i - b_deg] = factor;
-            for j in 0..=b_deg {
-                r[i - b_deg + j] = r[i - b_deg + j].add(factor.mul(b[j]));
-            }
-        }
         Some((q, r))
     }
 
