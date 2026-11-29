@@ -352,7 +352,7 @@ use super::{{butterfly_fwd, butterfly_inv, {}}};
         }
 
         for k in 1..=8u8 {
-            for log_support in 0..=k {
+            for log_support in 0..k {
                 self.write_fft_zero_padded_case(f, basis, sub_poly_luts, k, log_support)?;
             }
         }
@@ -522,37 +522,46 @@ struct ScheduleTarget<G> {
     name: &'static str,
     ty: &'static str,
     literal: fn(G) -> String,
+    cfg: Option<&'static str>,
 }
 
-fn lut_target<G: Gf2p8>() -> ScheduleTarget<G> {
+const CFG_PEASANT: &str = "#[cfg(target_feature = \"sse2\")]";
+const CFG_NIBBLE: &str = "#[cfg(any(target_feature = \"ssse3\", target_feature = \"avx2\", neon))]";
+const CFG_GFNI: &str = "#[cfg(avx512_gfni)]";
+
+const fn lut_target<G: Gf2p8>() -> ScheduleTarget<G> {
     ScheduleTarget {
         name: "LUT",
         ty: "&[u8; 256]",
         literal: |t| format!("&MUL_TABLE[{}]", t.into_usize()),
+        cfg: None,
     }
 }
 
-fn peasant_target<G: Gf2p8>() -> ScheduleTarget<G> {
+const fn peasant_target<G: Gf2p8>() -> ScheduleTarget<G> {
     ScheduleTarget {
         name: "PEASANT",
         ty: "u8",
         literal: |t| format!("{:#04x}", t.into()),
+        cfg: Some(CFG_PEASANT),
     }
 }
 
-fn gfni_target<G: Gf2p8>() -> ScheduleTarget<G> {
+const fn gfni_target<G: Gf2p8>() -> ScheduleTarget<G> {
     ScheduleTarget {
         name: "GFNI",
         ty: "u64",
         literal: |t| format!("0x{:016x}", t.gfni_mul_matrix()),
+        cfg: Some(CFG_GFNI),
     }
 }
 
-fn nibble_target<G: Gf2p8>() -> ScheduleTarget<G> {
+const fn nibble_target<G: Gf2p8>() -> ScheduleTarget<G> {
     ScheduleTarget {
         name: "NIBBLE",
         ty: "&[[u8; 16]; 2]",
         literal: |t| format!("&NIBBLE_MUL_TABLE[{}]", t.into_usize()),
+        cfg: Some(CFG_NIBBLE),
     }
 }
 
@@ -561,17 +570,21 @@ fn write_dit4_schedules<G: Gf2p8>(
     target: &ScheduleTarget<G>,
     sub_poly_luts: &[[G; FIELD_SIZE]; 8],
     subspace_points: &[G; FIELD_SIZE],
-    cases: &[(u8, usize)], // (k, offset) pairs actually used
+    fft_cases: &[(u8, usize)], // (k, offset) pairs actually used
+    ifft_cases: &[(u8, usize)],
 ) -> io::Result<()> {
     let tw = |r: NodeRef, off: usize| {
         (target.literal)(twiddle(sub_poly_luts, subspace_points, (r.0, r.1 ^ off)))
     };
 
-    for &(k, off) in cases {
-        for (dir, inverse) in [("FFT", false), ("IFFT", true)] {
+    for (dir, inverse, cases) in [("FFT", false, fft_cases), ("IFFT", true, ifft_cases)] {
+        for &(k, off) in cases {
             let (body, tail) = dit4_schedule(k, inverse);
             let prefix = format!("{dir}_DIT4_{}_K{k}_O{off}", target.name);
 
+            if let Some(c) = target.cfg {
+                writeln!(f, "{c}")?;
+            }
             writeln!(
                 f,
                 "\npub static {prefix}: [[{}; 3]; {}] = [",
@@ -589,6 +602,9 @@ fn write_dit4_schedules<G: Gf2p8>(
             }
             writeln!(f, "];")?;
 
+            if let Some(c) = target.cfg {
+                writeln!(f, "{c}")?;
+            }
             if inverse {
                 // One outermost node when k is odd.
                 match tail.first() {
@@ -655,6 +671,7 @@ fn write_node_mul_peasant(
     norm_sub_poly_luts: &[[Gf2p8_11d; FIELD_SIZE]; 8],
     subspace_points: &[Gf2p8_11d; FIELD_SIZE],
 ) -> io::Result<()> {
+    writeln!(f, "{CFG_PEASANT}")?;
     writeln!(f, "pub static NODE_MUL_PEASANT: [u8; 510] = [")?;
     for l in 0..8u8 {
         writeln!(f, "    // level {l}")?;
@@ -682,6 +699,7 @@ fn write_node_mul_nibble<G: Gf2p8 + fmt::Debug>(
     sub_poly_luts: &[[G; FIELD_SIZE]; 8],
     subspace_points: &[G; FIELD_SIZE],
 ) -> io::Result<()> {
+    writeln!(f, "{CFG_NIBBLE}")?;
     writeln!(f, "pub static NODE_MUL_NIBBLE: [&[[u8; 16]; 2]; 510] = [")?;
     for l in 0..8u8 {
         writeln!(f, "    // level {l}")?;
@@ -712,6 +730,7 @@ fn write_node_mul_gfni<G: Gf2p8 + fmt::Debug>(
     sub_poly_luts: &[[G; FIELD_SIZE]; 8],
     subspace_points: &[G; FIELD_SIZE],
 ) -> io::Result<()> {
+    writeln!(f, "{CFG_GFNI}")?;
     writeln!(f, "pub static NODE_MUL_GFNI: [u64; 510] = [")?;
     for l in 0..8u8 {
         writeln!(f, "    // level {l}")?;
@@ -747,10 +766,17 @@ fn write_basis_gens(
     let dest_poly = out_dir.join(format!("poly_11d_{suffix}.rs"));
     let mut f = BufWriter::new(File::create(&dest_poly)?);
 
+    let is_standard = basis
+        .into_iter()
+        .enumerate()
+        .all(|(i, v)| v.into_usize() == 1 << i);
+
     writeln!(f, "use super::{{MUL_TABLE, NIBBLE_MUL_TABLE}};")?;
 
-    write!(f, "\npub const BASIS: [u8; 8] = [")?;
-    write_points(&mut f, basis.into_iter(), false);
+    if !is_standard {
+        write!(f, "\npub const BASIS: [u8; 8] = [")?;
+        write_points(&mut f, basis.into_iter(), false);
+    }
 
     let log_walsh = basis.gen_log_walsh_lut(&log_table);
     write!(
@@ -764,16 +790,18 @@ fn write_basis_gens(
     let subspace_points: [Gf2p8_11d; FIELD_SIZE] =
         points_iter.collect::<Vec<_>>().try_into().unwrap();
 
-    write!(f, "\npub static SUBSPACE: [u8; {}] = [", num_points)?;
-    write_points(&mut f, subspace_points.into_iter(), false);
+    if !is_standard {
+        write!(f, "\npub static SUBSPACE: [u8; {}] = [", num_points)?;
+        write_points(&mut f, subspace_points.into_iter(), false);
 
-    // The inverse of SUBSPACE: indices of points in the subspace array
-    let mut coords = [0u8; FIELD_SIZE];
-    for (i, &w) in subspace_points.iter().enumerate() {
-        coords[w.into_usize()] = i as u8;
+        // The inverse of SUBSPACE: indices of points in the subspace array
+        let mut coords = [0u8; FIELD_SIZE];
+        for (i, &w) in subspace_points.iter().enumerate() {
+            coords[w.into_usize()] = i as u8;
+        }
+        write!(f, "\npub static COORDS: [u8; {}] = [", num_points)?;
+        write_bytes(&mut f, coords.into_iter(), false);
     }
-    write!(f, "\npub static COORDS: [u8; {}] = [", num_points)?;
-    write_bytes(&mut f, coords.into_iter(), false);
 
     let sub_poly_luts = basis.gen_all_norm_subspace_poly_luts(inv_table);
 
@@ -792,8 +820,10 @@ fn write_basis_gens(
     write!(f, "\npub static SUBSPACE_POLY_DERIVS: [u8; 8] = [")?;
     write_points(&mut f, deriv_const.into_iter(), false);
 
-    let cases: Vec<_> = (1..=8u8)
-        .map(|k| (k, 0))
+    let base: Vec<_> = (1..=8u8).map(|k| (k, 0)).collect();
+    let with_cosets: Vec<_> = base
+        .iter()
+        .copied()
         .chain((1..8u8).map(|k| (k, 1usize << k)))
         .collect();
     write_dit4_schedules(
@@ -801,28 +831,32 @@ fn write_basis_gens(
         &lut_target(),
         &sub_poly_luts,
         &subspace_points,
-        &cases,
+        &base,
+        &base,
     )?;
     write_dit4_schedules(
         &mut f,
         &peasant_target(),
         &sub_poly_luts,
         &subspace_points,
-        &cases,
+        &base,
+        &with_cosets,
     )?;
     write_dit4_schedules(
         &mut f,
         &nibble_target(),
         &sub_poly_luts,
         &subspace_points,
-        &cases,
+        &base,
+        &with_cosets,
     )?;
     write_dit4_schedules(
         &mut f,
         &gfni_target(),
         &sub_poly_luts,
         &subspace_points,
-        &cases,
+        &base,
+        &base,
     )?;
 
     write_node_mul_lut(&mut f, &sub_poly_luts, &subspace_points)?;
@@ -877,6 +911,7 @@ fn main() {
     let gfni_mul_by_log: [u64; FIELD_SIZE] =
         std::array::from_fn(|l| gfni_mul_mats[exp_table[l] as usize]);
 
+    writeln!(f, "{CFG_GFNI}").unwrap();
     writeln!(f, "pub static GFNI_MUL_BY_LOG: [u64; {}] = [", FIELD_SIZE).unwrap();
     for mat in gfni_mul_by_log {
         writeln!(f, "    0x{:016x},", mat).unwrap();
