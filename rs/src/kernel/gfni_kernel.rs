@@ -2,8 +2,8 @@ use super::{Dit2Node, Dit4Node, Kernel};
 use crate::{
     gf2p8lut::{Gf2p8Lut, SubspaceBasisLut},
     poly_11d_lut::{
+        generated::{cantor, standard, GFNI_MUL_BY_LOG},
         CantorBasisLut11d, StandardBasisLut11d,
-        generated::{GFNI_MUL_BY_LOG, cantor, standard},
     },
 };
 use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d, Z255};
@@ -289,7 +289,8 @@ fn butterfly_inv_dit4_zero<G: Gf2p8>(node: Dit4Node<'_, G>, m23: u64) {
 }
 
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn scale<G: Gf2p8>(src: &[G], dst: &mut [G], mat: __m512i) {
+fn scale<G: Gf2p8>(src: &[G], dst: &mut [G], mat: u64) {
+    let mat = _mm512_set1_epi64(mat as i64);
     let (src_chunks, src_tail) = src.as_chunks::<W>();
     let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
 
@@ -303,7 +304,8 @@ fn scale<G: Gf2p8>(src: &[G], dst: &mut [G], mat: __m512i) {
 }
 
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn scale_add<G: Gf2p8>(src: &[G], dst: &mut [G], mat: __m512i) {
+fn scale_add<G: Gf2p8>(src: &[G], dst: &mut [G], mat: u64) {
+    let mat = _mm512_set1_epi64(mat as i64);
     let (src_chunks, src_tail) = src.as_chunks::<W>();
     let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
 
@@ -322,7 +324,8 @@ fn scale_add<G: Gf2p8>(src: &[G], dst: &mut [G], mat: __m512i) {
 }
 
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
-fn scale_in_place<G: Gf2p8>(dst: &mut [G], mat: __m512i) {
+fn scale_in_place<G: Gf2p8>(dst: &mut [G], mat: u64) {
+    let mat = _mm512_set1_epi64(mat as i64);
     let (chunks, tail) = dst.as_chunks_mut::<W>();
 
     for d in chunks {
@@ -898,33 +901,28 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for GfniKernel<Gf2p8_11d, CantorBasisL
     }
 
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
-        let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
         // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
-        unsafe { scale(src, dst, mat) }
+        unsafe { scale(src, dst, scalar.gfni_mul_matrix_lut()) }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
-        let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
         // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
-        unsafe { scale_add(src, dst, mat) }
+        unsafe { scale_add(src, dst, scalar.gfni_mul_matrix_lut()) }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
-        let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
         // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
-        unsafe { scale_in_place(dst, mat) }
+        unsafe { scale_in_place(dst, scalar.gfni_mul_matrix_lut()) }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
-        let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
         // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
-        unsafe { scale(src, dst, m) };
+        unsafe { scale(src, dst, GFNI_MUL_BY_LOG[log_m.0 as usize]) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
-        let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
         // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
-        unsafe { scale_in_place(dst, m) };
+        unsafe { scale_in_place(dst, GFNI_MUL_BY_LOG[log_m.0 as usize]) };
     }
 }
 
@@ -1039,32 +1037,27 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for GfniKernel<Gf2p8_11d, StandardBa
     }
 
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
-        let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
         // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
-        unsafe { scale(src, dst, mat) }
+        unsafe { scale(src, dst, scalar.gfni_mul_matrix_lut()) }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
-        let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
         // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
-        unsafe { scale_add(src, dst, mat) }
+        unsafe { scale_add(src, dst, scalar.gfni_mul_matrix_lut()) }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
-        let mat = unsafe { _mm512_set1_epi64(scalar.gfni_mul_matrix_lut() as i64) };
         // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
-        unsafe { scale_in_place(dst, mat) }
+        unsafe { scale_in_place(dst, scalar.gfni_mul_matrix_lut()) }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
-        let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
         // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
-        unsafe { scale(src, dst, m) };
+        unsafe { scale(src, dst, GFNI_MUL_BY_LOG[log_m.0 as usize]) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
-        let m = unsafe { _mm512_set1_epi64(GFNI_MUL_BY_LOG[log_m.0 as usize] as i64) };
         // SAFETY: Requires AVX512-GFNI and compiles only when AVX512-GFNI is enabled.
-        unsafe { scale_in_place(dst, m) };
+        unsafe { scale_in_place(dst, GFNI_MUL_BY_LOG[log_m.0 as usize]) };
     }
 }

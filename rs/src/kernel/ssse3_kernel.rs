@@ -2,7 +2,7 @@ use super::{Dit2Node, Dit4Node, Kernel};
 use crate::poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d};
 use crate::{
     gf2p8lut::{Gf2p8Lut, SubspaceBasisLut},
-    poly_11d_lut::generated::{NIBBLE_MUL_BY_LOG, NIBBLE_MUL_TABLE, cantor, standard},
+    poly_11d_lut::generated::{cantor, standard, NIBBLE_MUL_BY_LOG, NIBBLE_MUL_TABLE},
 };
 use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d, NibbleMulTable, Z255};
 use core::arch::x86_64::*;
@@ -1183,6 +1183,7 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for Ssse3Kernel<Gf2p8_11d, StandardB
 }
 
 #[cfg(test)]
+#[cfg(target_feature = "ssse3")]
 mod test {
     use super::*;
     use additive_fft_reed_solomon_gf2p8::Gf2p8_11d;
@@ -1203,6 +1204,7 @@ mod test {
             for x in 0..=255u8 {
                 let expected = Gf2p8_11d(x).mul_lut(Gf2p8_11d(p));
 
+                // SAFETY: Requires SSSE3 and compiles only when SSSE3 is enabled.
                 let actual = unsafe {
                     let v = _mm_set1_epi8(x as i8); // copy x cross all 16 lanes
                     let (m_lo, m_hi) = load_mul_table(m);

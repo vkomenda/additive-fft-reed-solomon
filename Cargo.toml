@@ -1,5 +1,7 @@
-[workspace]
+[workspace.package]
 license = "MIT OR Apache-2.0"
+
+[workspace]
 members = [
     "gf2p8",
     "rs",
