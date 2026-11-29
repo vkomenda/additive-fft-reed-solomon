@@ -2,7 +2,7 @@ use super::Kernel;
 use crate::gf2p8lut::SubspaceBasisLut;
 use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d};
 
-fn fft_evaluates_x<K: Kernel<Gf2p8_11d, B>, B: SubspaceBasisLut<Gf2p8_11d>>() {
+pub(super) fn fft_evaluates_x<K: Kernel<Gf2p8_11d, B>, B: SubspaceBasisLut<Gf2p8_11d>>() {
     let n = 256;
     let mut a = vec![Gf2p8_11d::zero(); n];
     a[1] = Gf2p8_11d::one(); // coefficient of X̂_1 = x
@@ -12,7 +12,10 @@ fn fft_evaluates_x<K: Kernel<Gf2p8_11d, B>, B: SubspaceBasisLut<Gf2p8_11d>>() {
     }
 }
 
-fn fft_evaluates_subspace_polys<K: Kernel<Gf2p8_11d, B>, B: SubspaceBasisLut<Gf2p8_11d>>() {
+pub(super) fn fft_evaluates_subspace_polys<
+    K: Kernel<Gf2p8_11d, B>,
+    B: SubspaceBasisLut<Gf2p8_11d>,
+>() {
     for l in 0..8u8 {
         let mut a = vec![Gf2p8_11d::zero(); 256];
         a[1 << l] = Gf2p8_11d::one();
@@ -128,6 +131,14 @@ macro_rules! kernel_tests {
             type B = crate::poly_11d_lut::CantorBasisLut11d;
             type K = super::$kernel<additive_fft_reed_solomon_gf2p8::Gf2p8_11d, B>;
             #[test]
+            fn fft_evaluates_x() {
+                crate::kernel::tests::fft_evaluates_x::<K, B>()
+            }
+            #[test]
+            fn fft_evaluates_subspace_polys() {
+                crate::kernel::tests::fft_evaluates_subspace_polys::<K, B>()
+            }
+            #[test]
             fn fft_matches_lut() {
                 crate::kernel::tests::fft_matches_lut::<K, B>()
             }
@@ -147,6 +158,14 @@ macro_rules! kernel_tests {
         mod standard {
             type B = crate::poly_11d_lut::StandardBasisLut11d;
             type K = super::$kernel<additive_fft_reed_solomon_gf2p8::Gf2p8_11d, B>;
+            #[test]
+            fn fft_evaluates_x() {
+                crate::kernel::tests::fft_evaluates_x::<K, B>()
+            }
+            #[test]
+            fn fft_evaluates_subspace_polys() {
+                crate::kernel::tests::fft_evaluates_subspace_polys::<K, B>()
+            }
             #[test]
             fn fft_matches_lut() {
                 crate::kernel::tests::fft_matches_lut::<K, B>()
