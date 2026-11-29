@@ -26,8 +26,16 @@ fn emit_table(
     ty: &str,
     bytes: &[u8],
 ) -> io::Result<()> {
+    // `ty` must be a (nested) u8 array.
+    assert!(
+        ty.chars().all(|c| "[]; u8_0123456789".contains(c)),
+        "{ty} is not a u8 array type"
+    );
     let n = bytes.len();
+    let safety = "// SAFETY: transmute requires equal sizes, checked at compile time, and the target \
+                  is a nested u8 array: no padding, and every byte pattern is a valid value.";
     if n <= INLINE_MAX {
+        writeln!(f, "{safety}")?;
         writeln!(f, "pub static {name}: {ty} = unsafe {{")?;
         writeln!(f, "    core::mem::transmute::<[u8; {n}], {ty}>([")?;
         for line in bytes.chunks(16) {
@@ -39,6 +47,7 @@ fn emit_table(
     } else {
         let file = format!("{}.bin", name.to_lowercase());
         std::fs::write(out_dir.join(&file), bytes)?;
+        writeln!(f, "{safety}")?;
         writeln!(
             f,
             "pub static {name}: {ty} = unsafe {{ \

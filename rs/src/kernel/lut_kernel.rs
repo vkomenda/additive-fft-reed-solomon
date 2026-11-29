@@ -142,23 +142,20 @@ fn butterfly_inv_dit4_zero<G: Gf2p8>(node: Dit4Node<'_, G>, m23: Multiplier) {
 }
 
 pub(crate) fn scale<G: Gf2p8Lut>(src: &[G], dst: &mut [G], scalar: G) {
-    let lut = &MUL_TABLE[scalar.into_usize()];
     for (d, s) in dst.iter_mut().zip(src.iter()) {
-        *d = mul(*s, lut);
+        *d = s.mul_lut(scalar);
     }
 }
 
 pub(crate) fn scale_add<G: Gf2p8Lut>(src: &[G], dst: &mut [G], scalar: G) {
-    let lut = &MUL_TABLE[scalar.into_usize()];
     for (d, s) in dst.iter_mut().zip(src.iter()) {
-        *d = d.add(mul(*s, lut));
+        *d = d.add(s.mul_lut(scalar));
     }
 }
 
 pub(crate) fn scale_in_place<G: Gf2p8Lut>(dst: &mut [G], scalar: G) {
-    let lut = &MUL_TABLE[scalar.into_usize()];
     for d in dst.iter_mut() {
-        *d = mul(*d, lut);
+        *d = d.mul_lut(scalar);
     }
 }
 

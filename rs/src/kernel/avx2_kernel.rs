@@ -1219,6 +1219,7 @@ mod test {
             for x in 0..=255u8 {
                 let expected = Gf2p8_11d(x).mul_lut(Gf2p8_11d(p));
 
+                // SAFETY: Requires AVX2 and compiles only when AVX2 is enabled.
                 let actual = unsafe {
                     let v = _mm256_set1_epi8(x as i8); // copy x cross all 32 lanes
                     let (m_lo, m_hi) = load_mul_table(m);

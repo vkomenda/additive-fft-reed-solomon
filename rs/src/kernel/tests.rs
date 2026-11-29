@@ -210,7 +210,7 @@ mod sse2 {
     kernel_tests!(K);
 }
 
-#[cfg(target_feature = "neon")]
+#[cfg(neon)]
 mod neon {
     use crate::NeonKernel as K;
     kernel_tests!(K);

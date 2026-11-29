@@ -58,8 +58,12 @@ impl SubspaceBasisLut<Gf2p8_11d> for CantorBasisLut11d {
     }
 
     fn log_walsh_lut(k: u8) -> &'static [Z255] {
+        // Levels 1..=8 are stored at offset 2^k − 2, 510 entries in total.
+        debug_assert!((1..=8).contains(&k));
         let n = 1usize << k;
-        // SAFETY:
+        // SAFETY: the range n - 2..2n - 2 is bounds-checked against LOG_WALSH_TABLE, giving a
+        // &'static [u8] of n bytes. Z255 is a transparent u8, so the result covers exactly those n
+        // elements. Any u8 is a valid Z255.
         unsafe {
             &*(&generated::cantor::LOG_WALSH_TABLE[n - 2..2 * n - 2] as *const _ as *const [Z255])
         }
@@ -96,8 +100,12 @@ impl SubspaceBasisLut<Gf2p8_11d> for StandardBasisLut11d {
     }
 
     fn log_walsh_lut(k: u8) -> &'static [Z255] {
+        // Levels 1..=8 are stored at offset 2^k − 2, 510 entries in total.
+        debug_assert!((1..=8).contains(&k));
         let n = 1usize << k;
-        // SAFETY:
+        // SAFETY: the range n - 2..2n - 2 is bounds-checked against LOG_WALSH_TABLE, giving a
+        // &'static [u8] of n bytes. Z255 is a transparent u8, so the result covers exactly those n
+        // elements. Any u8 is a valid Z255.
         unsafe {
             &*(&generated::standard::LOG_WALSH_TABLE[n - 2..2 * n - 2] as *const _
                 as *const [Z255])

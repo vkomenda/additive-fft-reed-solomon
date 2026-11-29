@@ -1,7 +1,7 @@
 use super::*;
 use crate::kernel::Node;
 use rand::rngs::SmallRng;
-use rand::{Rng, RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 #[test]
 fn fft_sharded_zero_padded_matches_fft_sharded_rec() {
@@ -15,9 +15,9 @@ fn fft_sharded_zero_padded_matches_fft_sharded_rec() {
             let support = 1usize << log_support;
             let mut a = vec![Gf2p8_11d::zero(); n * SHARD_LEN];
             let support_len = support * SHARD_LEN;
-            rng.fill_bytes(unsafe {
-                std::slice::from_raw_parts_mut(a.as_mut_ptr() as *mut u8, support_len)
-            });
+            a[..support_len]
+                .iter_mut()
+                .for_each(|x| *x = Gf2p8_11d::from(rng.random::<u8>()));
             a[support * SHARD_LEN..].fill(Gf2p8_11d::zero());
             let mut b = a.clone();
             b[support * SHARD_LEN..].fill(Gf2p8_11d::from(0xaa));
@@ -44,9 +44,9 @@ fn unrolled_fft_sharded_zero_padded_matches_fft_sharded_rec() {
 
             let mut a = vec![Gf2p8_11d::zero(); n * SHARD_LEN];
             let support_len = support * SHARD_LEN;
-            rng.fill_bytes(unsafe {
-                std::slice::from_raw_parts_mut(a.as_mut_ptr() as *mut u8, support_len)
-            });
+            a[..support_len]
+                .iter_mut()
+                .for_each(|x| *x = Gf2p8_11d::from(rng.random::<u8>()));
             a[support * SHARD_LEN..].fill(Gf2p8_11d::zero());
             let mut b = a.clone();
             b[support * SHARD_LEN..].fill(Gf2p8_11d::from(0xaa));
@@ -69,9 +69,8 @@ fn dit4_matches_two_dit2_levels() {
             let n = base + 4 * d;
 
             let mut a = vec![Gf2p8_11d::zero(); n * SHARD_LEN];
-            rng.fill_bytes(unsafe {
-                std::slice::from_raw_parts_mut(a.as_mut_ptr() as *mut u8, n * SHARD_LEN)
-            });
+            a.iter_mut()
+                .for_each(|x| *x = Gf2p8_11d::from(rng.random::<u8>()));
             let mut b = a.clone();
 
             let m02 = LutKernel::<_, B>::mul_table(Gf2p8_11d(0x53));
@@ -110,9 +109,8 @@ fn fft_sharded_dit4_matches_fft_sharded_rec() {
         let n = 1 << k;
 
         let mut a = vec![Gf2p8_11d::zero(); n * SHARD_LEN];
-        rng.fill_bytes(unsafe {
-            std::slice::from_raw_parts_mut(a.as_mut_ptr() as *mut u8, n * SHARD_LEN)
-        });
+        a.iter_mut()
+            .for_each(|x| *x = Gf2p8_11d::from(rng.random::<u8>()));
         let mut b = a.clone();
 
         B::fft_sharded_recursive(&mut a, SHARD_LEN, k, beta);
@@ -134,9 +132,8 @@ fn ifft_sharded_dit4_matches_ifft_sharded_rec() {
         let n = 1 << k;
 
         let mut a = vec![Gf2p8_11d::zero(); n * SHARD_LEN];
-        rng.fill_bytes(unsafe {
-            std::slice::from_raw_parts_mut(a.as_mut_ptr() as *mut u8, n * SHARD_LEN)
-        });
+        a.iter_mut()
+            .for_each(|x| *x = Gf2p8_11d::from(rng.random::<u8>()));
         let mut b = a.clone();
 
         B::ifft_sharded_recursive(&mut a, SHARD_LEN, k, beta);
