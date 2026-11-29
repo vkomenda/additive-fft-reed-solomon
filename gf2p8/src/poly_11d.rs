@@ -4,6 +4,22 @@ pub use crate::field::{Gf2p8, SubspaceBasis};
 #[repr(transparent)]
 pub struct Gf2p8_11d(pub u8);
 
+impl Gf2p8_11d {
+    /// Views bytes as field elements.
+    pub fn slice_from_bytes(bytes: &[u8]) -> &[Self] {
+        // SAFETY: Gf2p8_11d is a transparent u8, so the slices have the same layout and
+        // length, and every u8 is a valid element.
+        unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) }
+    }
+
+    /// Views field elements as bytes.
+    pub fn slice_as_bytes(elems: &[Self]) -> &[u8] {
+        // SAFETY: Gf2p8_11d is a transparent u8, so the slices have the same layout and
+        // length, and every u8 is a valid element.
+        unsafe { std::slice::from_raw_parts(elems.as_ptr().cast(), elems.len()) }
+    }
+}
+
 impl From<u8> for Gf2p8_11d {
     fn from(a: u8) -> Self {
         Self(a)
