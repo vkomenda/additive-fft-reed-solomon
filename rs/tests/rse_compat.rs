@@ -1,17 +1,18 @@
 //! Cross-checks the ParityLast + StandardBasisLut11d encoder against reed-solomon-erasure output.
 
-#[cfg(native_avx2)]
-pub use additive_fft_reed_solomon::Avx2Kernel;
-#[cfg(native_gfni)]
-pub use additive_fft_reed_solomon::GfniKernel;
-#[cfg(native_neon)]
-pub use additive_fft_reed_solomon::NeonKernel;
-#[cfg(native_sse2)]
-pub use additive_fft_reed_solomon::Sse2Kernel;
-#[cfg(native_ssse3)]
-pub use additive_fft_reed_solomon::Ssse3Kernel;
+#[cfg(target_feature = "avx2")]
+pub use additive_fft_reed_solomon::unstable::Avx2Kernel;
+#[cfg(avx512_gfni)]
+pub use additive_fft_reed_solomon::unstable::GfniKernel;
+#[cfg(neon)]
+pub use additive_fft_reed_solomon::unstable::NeonKernel;
+#[cfg(target_feature = "sse2")]
+pub use additive_fft_reed_solomon::unstable::Sse2Kernel;
+#[cfg(target_feature = "ssse3")]
+pub use additive_fft_reed_solomon::unstable::Ssse3Kernel;
 use additive_fft_reed_solomon::{
-    CodecStandard, Gf2p8, Gf2p8_11d, LutKernel, StandardBasisLut11d, kernel::Kernel,
+    Gf2p8, Gf2p8_11d,
+    unstable::{CodecStandard, Kernel, LutKernel, StandardBasisLut11d},
 };
 
 const DATA: usize = 32;
@@ -295,14 +296,14 @@ fn rse_compat_t<K: Kernel<Gf2p8_11d, StandardBasisLut11d>>() {
 #[test]
 fn rse_compat() {
     rse_compat_t::<LutKernel<_, StandardBasisLut11d>>();
-    #[cfg(native_gfni)]
+    #[cfg(avx512_gfni)]
     rse_compat_t::<GfniKernel<_, StandardBasisLut11d>>();
-    #[cfg(native_avx2)]
+    #[cfg(target_feature = "avx2")]
     rse_compat_t::<Avx2Kernel<_, StandardBasisLut11d>>();
-    #[cfg(native_ssse3)]
+    #[cfg(target_feature = "ssse3")]
     rse_compat_t::<Ssse3Kernel<_, StandardBasisLut11d>>();
-    #[cfg(native_sse2)]
+    #[cfg(target_feature = "sse2")]
     rse_compat_t::<Sse2Kernel<_, StandardBasisLut11d>>();
-    #[cfg(native_neon)]
+    #[cfg(neon)]
     rse_compat_t::<NeonKernel<_, StandardBasisLut11d>>();
 }

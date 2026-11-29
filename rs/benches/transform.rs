@@ -1,19 +1,17 @@
 mod common;
 
-#[cfg(native_sse2)]
-use additive_fft_reed_solomon::Sse2Kernel;
-#[cfg(native_ssse3)]
-use additive_fft_reed_solomon::Ssse3Kernel;
-#[cfg(native_avx2)]
-use additive_fft_reed_solomon::kernel::avx2_kernel::Avx2Kernel;
-#[cfg(native_gfni)]
-use additive_fft_reed_solomon::kernel::gfni_kernel::GfniKernel;
-#[cfg(native_neon)]
-use additive_fft_reed_solomon::kernel::neon_kernel::NeonKernel;
-use additive_fft_reed_solomon::{
-    gf2p8lut::SubspaceBasisLut,
-    kernel::{Kernel, lut_kernel::LutKernel},
-    poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d},
+#[cfg(target_feature = "avx2")]
+use additive_fft_reed_solomon::unstable::Avx2Kernel;
+#[cfg(avx512_gfni)]
+use additive_fft_reed_solomon::unstable::GfniKernel;
+#[cfg(neon)]
+use additive_fft_reed_solomon::unstable::NeonKernel;
+#[cfg(target_feature = "sse2")]
+use additive_fft_reed_solomon::unstable::Sse2Kernel;
+#[cfg(target_feature = "ssse3")]
+use additive_fft_reed_solomon::unstable::Ssse3Kernel;
+use additive_fft_reed_solomon::unstable::{
+    CantorBasisLut11d, Kernel, LutKernel, StandardBasisLut11d, SubspaceBasisLut,
 };
 use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d};
 use common::*;
@@ -94,7 +92,7 @@ fn bench_transform(c: &mut Criterion) {
     let mut rng = SmallRng::seed_from_u64(42);
     let mut group = c.benchmark_group("transform");
 
-    #[cfg(native_gfni)]
+    #[cfg(avx512_gfni)]
     for (name, f) in transforms::<CantorBasisLut11d, GfniKernel<Gf2p8_11d, CantorBasisLut11d>>() {
         for shard_len in [64, 1024, 65536] {
             bench_params!(
@@ -109,7 +107,7 @@ fn bench_transform(c: &mut Criterion) {
         }
     }
 
-    #[cfg(native_gfni)]
+    #[cfg(avx512_gfni)]
     for (name, f) in transforms::<StandardBasisLut11d, GfniKernel<Gf2p8_11d, StandardBasisLut11d>>()
     {
         for shard_len in [64, 1024, 65536] {
@@ -125,7 +123,7 @@ fn bench_transform(c: &mut Criterion) {
         }
     }
 
-    #[cfg(native_avx2)]
+    #[cfg(target_feature = "avx2")]
     for (name, f) in transforms::<CantorBasisLut11d, Avx2Kernel<Gf2p8_11d, CantorBasisLut11d>>() {
         for shard_len in [64, 1024, 65536] {
             bench_params!(
@@ -140,7 +138,7 @@ fn bench_transform(c: &mut Criterion) {
         }
     }
 
-    #[cfg(native_avx2)]
+    #[cfg(target_feature = "avx2")]
     for (name, f) in transforms::<StandardBasisLut11d, Avx2Kernel<Gf2p8_11d, StandardBasisLut11d>>()
     {
         for shard_len in [64, 1024, 65536] {
@@ -156,7 +154,7 @@ fn bench_transform(c: &mut Criterion) {
         }
     }
 
-    #[cfg(native_ssse3)]
+    #[cfg(target_feature = "ssse3")]
     for (name, f) in transforms::<CantorBasisLut11d, Ssse3Kernel<Gf2p8_11d, CantorBasisLut11d>>() {
         for shard_len in [64, 1024, 65536] {
             bench_params!(
@@ -171,7 +169,7 @@ fn bench_transform(c: &mut Criterion) {
         }
     }
 
-    #[cfg(native_ssse3)]
+    #[cfg(target_feature = "ssse3")]
     for (name, f) in
         transforms::<StandardBasisLut11d, Ssse3Kernel<Gf2p8_11d, StandardBasisLut11d>>()
     {
@@ -188,7 +186,7 @@ fn bench_transform(c: &mut Criterion) {
         }
     }
 
-    #[cfg(native_sse2)]
+    #[cfg(target_feature = "sse2")]
     for (name, f) in transforms::<CantorBasisLut11d, Sse2Kernel<Gf2p8_11d, CantorBasisLut11d>>() {
         for shard_len in [64, 1024, 65536] {
             bench_params!(
@@ -203,7 +201,7 @@ fn bench_transform(c: &mut Criterion) {
         }
     }
 
-    #[cfg(native_sse2)]
+    #[cfg(target_feature = "sse2")]
     for (name, f) in transforms::<StandardBasisLut11d, Sse2Kernel<Gf2p8_11d, StandardBasisLut11d>>()
     {
         for shard_len in [64, 1024, 65536] {
@@ -219,7 +217,7 @@ fn bench_transform(c: &mut Criterion) {
         }
     }
 
-    #[cfg(native_neon)]
+    #[cfg(neon)]
     for (name, f) in transforms::<CantorBasisLut11d, NeonKernel<Gf2p8_11d, CantorBasisLut11d>>() {
         for shard_len in [64, 1024, 65536] {
             bench_params!(
@@ -234,7 +232,7 @@ fn bench_transform(c: &mut Criterion) {
         }
     }
 
-    #[cfg(native_neon)]
+    #[cfg(neon)]
     for (name, f) in transforms::<StandardBasisLut11d, NeonKernel<Gf2p8_11d, StandardBasisLut11d>>()
     {
         for shard_len in [64, 1024, 65536] {

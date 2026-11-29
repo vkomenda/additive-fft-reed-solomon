@@ -98,4 +98,60 @@ pub trait SubspaceBasisLut<G: Gf2p8Lut> {
     /// v_0,...,v_7. It is typed `usize` because of its purpose to be an index into the subspace
     /// array.
     fn coords(beta: G) -> usize;
+
+    fn fft_sharded_recursive(shards: &mut [G], shard_len: usize, k: u8, beta: G) {
+        if k == 0 {
+            return;
+        }
+        let h = (1usize << (k - 1)) * shard_len;
+        let twiddle = Self::eval_subspace_poly_lut(k - 1, beta);
+        let (lo, hi) = shards[..2 * h].split_at_mut(h);
+        for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
+            *a = a.add(twiddle.mul_lut(*b));
+            *b = b.add(*a);
+        }
+
+        let next_beta = beta.add(Self::get_basis_point_lut(k - 1));
+        Self::fft_sharded_recursive(lo, shard_len, k - 1, beta);
+        Self::fft_sharded_recursive(hi, shard_len, k - 1, next_beta);
+    }
+
+    fn fft_sharded_zero_padded_recursive(
+        shards: &mut [G],
+        shard_len: usize,
+        k: u8,
+        beta: G,
+        log_support: u8,
+    ) {
+        if k == 0 {
+            return;
+        }
+        if log_support >= k {
+            return Self::fft_sharded_recursive(shards, shard_len, k, beta);
+        }
+        let h = (1usize << (k - 1)) * shard_len;
+        let (lo, hi) = shards.split_at_mut(h);
+        hi.copy_from_slice(lo);
+
+        let next_beta = beta.add(Self::get_basis_point_lut(k - 1));
+        Self::fft_sharded_zero_padded_recursive(lo, shard_len, k - 1, beta, log_support);
+        Self::fft_sharded_zero_padded_recursive(hi, shard_len, k - 1, next_beta, log_support);
+    }
+
+    fn ifft_sharded_recursive(shards: &mut [G], shard_len: usize, k: u8, beta: G) {
+        if k == 0 {
+            return;
+        }
+        let h = (1usize << (k - 1)) * shard_len;
+        let (lo, hi) = shards[..2 * h].split_at_mut(h);
+        let next_beta = beta.add(Self::get_basis_point_lut(k - 1));
+        Self::ifft_sharded_recursive(lo, shard_len, k - 1, beta);
+        Self::ifft_sharded_recursive(hi, shard_len, k - 1, next_beta);
+
+        let twiddle = Self::eval_subspace_poly_lut(k - 1, beta);
+        for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
+            *b = b.add(*a);
+            *a = a.add(twiddle.mul_lut(*b));
+        }
+    }
 }

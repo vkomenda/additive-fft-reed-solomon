@@ -1,9 +1,7 @@
 use std::hint::black_box;
 
-use additive_fft_reed_solomon::{
-    codec::{Codec, ParityFirst},
-    kernel::lut_kernel::LutKernel,
-    poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d},
+use additive_fft_reed_solomon::unstable::{
+    CantorBasisLut11d, Codec, LocatorLogEvals, LutKernel, ParityFirst, StandardBasisLut11d,
 };
 use additive_fft_reed_solomon_gf2p8::Gf2p8_11d;
 use criterion::{Criterion, criterion_group, criterion_main};

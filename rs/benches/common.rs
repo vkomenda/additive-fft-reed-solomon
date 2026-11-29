@@ -1,8 +1,4 @@
-use additive_fft_reed_solomon::{
-    codec::{Codec, ShardLayout},
-    gf2p8lut::SubspaceBasisLut,
-    kernel::Kernel,
-};
+use additive_fft_reed_solomon::unstable::{Codec, Kernel, ShardLayout, SubspaceBasisLut};
 use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d};
 use rand::Rng;
 use std::alloc::{Layout, alloc};

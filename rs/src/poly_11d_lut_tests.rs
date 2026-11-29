@@ -1,10 +1,9 @@
 use super::*;
-use crate::poly_arith::{SubspaceBasisPolyArith, SubspaceBasisPolySliceArith, poly};
+use crate::poly_arith::{SubspaceBasisPolyArith, poly};
 use additive_fft_reed_solomon_gf2p8::FIELD_SIZE;
 
 #[test]
-fn scalar_fft_ifft_id() {
-    let basis = B {};
+fn fft_ifft_id() {
     let mut data = [0u8.into(); 256];
 
     for i in 0..128 {
@@ -13,11 +12,11 @@ fn scalar_fft_ifft_id() {
     let original = data;
 
     // k=8 for 256 points, beta=0 for the standard subspace V_8
-    basis.fft_scalar(&mut data, 8, 0u8.into());
+    B::fft_sharded_recursive(&mut data, 1, 8, 0u8.into());
 
     assert_ne!(data, original, "FFT should have transformed the data");
 
-    basis.ifft_scalar(&mut data, 8, 0u8.into());
+    B::ifft_sharded_recursive(&mut data, 1, 8, 0u8.into());
 
     for i in 0..256 {
         assert_eq!(
@@ -29,7 +28,6 @@ fn scalar_fft_ifft_id() {
 }
 #[test]
 fn poly_mul_lnh_by_zero() {
-    let basis = B {};
     let zero = [0u8.into(); FIELD_SIZE];
 
     let mut a = [0u8.into(); FIELD_SIZE];
@@ -37,13 +35,12 @@ fn poly_mul_lnh_by_zero() {
     a[1] = 0xca.into();
     a[3] = 1.into();
 
-    assert_eq!(basis.poly_mul_lnh(&a, &zero), zero);
-    assert_eq!(basis.poly_mul_lnh(&zero, &a), zero);
+    assert_eq!(B::poly_mul_lnh(&a, &zero), zero);
+    assert_eq!(B::poly_mul_lnh(&zero, &a), zero);
 }
 
 #[test]
 fn poly_mul_lnh_by_one() {
-    let basis = B {};
     let mut one = [0u8.into(); FIELD_SIZE];
     one[0] = 1.into();
 
@@ -52,13 +49,12 @@ fn poly_mul_lnh_by_one() {
     a[2] = 0x3f.into();
     a[7] = 0x11.into();
 
-    assert_eq!(basis.poly_mul_lnh(&a, &one), a);
-    assert_eq!(basis.poly_mul_lnh(&one, &a), a);
+    assert_eq!(B::poly_mul_lnh(&a, &one), a);
+    assert_eq!(B::poly_mul_lnh(&one, &a), a);
 }
 
 #[test]
 fn poly_mul_lnh_const_by_const() {
-    let basis = B {};
     let mut a = [0u8.into(); FIELD_SIZE];
     let a0 = 0x53.into();
     a[0] = a0;
@@ -67,14 +63,13 @@ fn poly_mul_lnh_const_by_const() {
     let b0 = 0xca.into();
     b[0] = b0;
 
-    let result = basis.poly_mul_lnh(&a, &b);
+    let result = B::poly_mul_lnh(&a, &b);
     assert_eq!(result[0], a0.mul_lut(b0));
     assert_eq!(result[1..], [0u8.into(); FIELD_SIZE - 1]);
 }
 
 #[test]
 fn poly_mul_lnh_commutes() {
-    let basis = B {};
     let mut a = [0u8.into(); FIELD_SIZE];
     a[0] = 1.into();
     a[1] = 0xff.into();
@@ -84,13 +79,11 @@ fn poly_mul_lnh_commutes() {
     b[2] = 0x83.into();
     b[5] = 0x2a.into();
 
-    assert_eq!(basis.poly_mul_lnh(&a, &b), basis.poly_mul_lnh(&b, &a));
+    assert_eq!(B::poly_mul_lnh(&a, &b), B::poly_mul_lnh(&b, &a));
 }
 
 #[test]
 fn poly_mul_lnh_associative() {
-    let basis = B {};
-
     let mut a = [0.into(); FIELD_SIZE];
     a[0] = 3.into();
     a[1] = 9.into();
@@ -103,15 +96,13 @@ fn poly_mul_lnh_associative() {
     c[0] = 0xaa.into();
     c[1] = 0x55.into();
 
-    let ab_c = basis.poly_mul_lnh(&basis.poly_mul_lnh(&a, &b), &c);
-    let a_bc = basis.poly_mul_lnh(&a, &basis.poly_mul_lnh(&b, &c));
+    let ab_c = B::poly_mul_lnh(&B::poly_mul_lnh(&a, &b), &c);
+    let a_bc = B::poly_mul_lnh(&a, &B::poly_mul_lnh(&b, &c));
     assert_eq!(ab_c, a_bc);
 }
 
 #[test]
 fn poly_mul_lnh_distributive_over_addition() {
-    let basis = B {};
-
     let mut a = [0.into(); FIELD_SIZE];
     a[0] = 0x11.into();
     a[2] = 0x22.into();
@@ -126,15 +117,14 @@ fn poly_mul_lnh_distributive_over_addition() {
 
     let b_plus_c = poly::add(&b, &c);
 
-    let lhs = basis.poly_mul_lnh(&a, &b_plus_c);
-    let rhs = poly::add(&basis.poly_mul_lnh(&a, &b), &basis.poly_mul_lnh(&a, &c));
+    let lhs = B::poly_mul_lnh(&a, &b_plus_c);
+    let rhs = poly::add(&B::poly_mul_lnh(&a, &b), &B::poly_mul_lnh(&a, &c));
 
     assert_eq!(lhs, rhs);
 }
 
 #[test]
 fn poly_div_lnh_by_constant_scales_coefficients() {
-    let basis = B {};
     let c: Gf2p8_11d = 0x53.into();
     let c_inv = c.inv_lut();
 
@@ -146,7 +136,7 @@ fn poly_div_lnh_by_constant_scales_coefficients() {
     let mut b = [0.into(); FIELD_SIZE];
     b[0] = c;
 
-    let (q, r) = basis.poly_div_lnh(&a, &b).unwrap();
+    let (q, r) = B::poly_div_lnh(&a, &b).unwrap();
 
     assert_eq!(r, [0.into(); FIELD_SIZE]);
 

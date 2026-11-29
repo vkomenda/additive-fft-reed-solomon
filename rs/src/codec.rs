@@ -1,13 +1,9 @@
-use additive_fft_reed_solomon_gf2p8::{FIELD_SIZE, field::Z255};
-
 use crate::{
     gf2p8lut::{Gf2p8Lut, SubspaceBasisLut},
     kernel::Kernel,
-    poly_arith::{
-        PolyMutSliceArith, PolySliceArith, SubspaceBasisPolyArith, SubspaceBasisPolySliceArith,
-        poly,
-    },
+    poly_arith::{PolyMutSliceArith, PolySliceArith, SubspaceBasisPolyArith, poly},
 };
+use additive_fft_reed_solomon_gf2p8::{FIELD_SIZE, field::Z255};
 use std::marker::PhantomData;
 use std::mem;
 
@@ -43,8 +39,7 @@ impl ShardLayout for ParityLast {
 
 #[derive(Copy, Clone, Default)]
 pub struct Codec<G, B, K, L, const N: usize, const T: usize> {
-    basis: B,
-    _phant: PhantomData<(G, K, L)>,
+    _phant: PhantomData<(G, B, K, L)>,
 }
 
 impl<G, B, K, L, const N: usize, const T: usize> Codec<G, B, K, L, N, T>
@@ -54,9 +49,14 @@ where
     K: Kernel<G, B>,
     L: ShardLayout,
 {
+    /// Shard buffer byte alignment multiple to maximize SIMD performance. Every buffer must start
+    /// at an address which is a multiple of this constant. The length of every shard in the buffer
+    /// must be a multiple of this constant. Unaligned buffers will work but may be noticeably
+    /// slower.
+    pub const ALIGN: usize = K::ALIGN;
+
     pub fn new() -> Self {
         Self {
-            basis: B::default(),
             _phant: PhantomData,
         }
     }
@@ -64,9 +64,9 @@ where
     pub(crate) fn solve_key_equation_eea(&self, syndrome: &[G; N]) -> Option<([G; N], [G; N])> {
         let mut st = [G::zero(); N];
         st[T] = G::one();
-        let (qt, rt) = self.basis.poly_div_lnh(&st, syndrome)?;
+        let (qt, rt) = B::poly_div_lnh(&st, syndrome)?;
         let (u1, v1, _z1) = self.eea(syndrome, &rt);
-        let lambda = poly::add(&u1, &self.basis.poly_mul_lnh(&v1, &qt));
+        let lambda = poly::add(&u1, &B::poly_mul_lnh(&v1, &qt));
         Some((v1, lambda))
     }
 
@@ -92,23 +92,21 @@ where
         v1[0] = G::one();
 
         while z1.degree().is_some_and(|d| d >= target_deg) {
-            let (q, remainder) = self
-                .basis
-                .poly_div_lnh(&z0, &z1)
-                .expect("z1 is non-zero thanks to while condition");
+            let (q, remainder) =
+                B::poly_div_lnh(&z0, &z1).expect("z1 is non-zero thanks to while condition");
 
             // Update r: r = r0 - q * r1
             z0 = z1;
             z1 = remainder;
 
             // Update u: u = u0 - q * u1
-            let q_u1 = self.basis.poly_mul_lnh(&q, &u1);
+            let q_u1 = B::poly_mul_lnh(&q, &u1);
             let next_u = poly::add(&u0, &q_u1);
             u0 = u1;
             u1 = next_u;
 
             // Update v: v = v0 - q * v1
-            let q_v1 = self.basis.poly_mul_lnh(&q, &v1);
+            let q_v1 = B::poly_mul_lnh(&q, &v1);
             let next_v = poly::add(&v0, &q_v1);
             v0 = v1;
             v1 = next_v;
@@ -181,7 +179,7 @@ where
 
         // Step 4: z_M = Z_H · s_{g-1} + M_H · [a_L, b_L]^T
         // Equivalently M_H · (s_{g-1}·[a_H,b_H] + [a_L,b_L]) = M_H · [a, b].
-        let (mv0, mv1) = self.basis.mat_vec_lnh(&m_h, &a_l, &b_l);
+        let (mv0, mv1) = B::mat_vec_lnh(&m_h, &a_l, &b_l);
         let z_m0 = poly::add(&poly::shift_up(&z_h0, g - 1), &mv0);
         let z_m1 = poly::add(&poly::shift_up(&z_h1, g - 1), &mv1);
 
@@ -191,9 +189,7 @@ where
         }
 
         // Step 7: divide z_M0 by z_M1
-        let (q_m, r_m) = self
-            .basis
-            .poly_div_lnh(&z_m0, &z_m1)
+        let (q_m, r_m) = B::poly_div_lnh(&z_m0, &z_m1)
             .expect("z_m1 non-zero: guaranteed by the HGCD degree invariant");
 
         // Step 8: decompose z_M1 and r_M into LL and M parts
@@ -205,9 +201,7 @@ where
 
         // Step 10
         let swap = [zero, one, one, q_m];
-        let m_r = self
-            .basis
-            .mat_mul_lnh(&m_m, &self.basis.mat_mul_lnh(&swap, &m_h));
+        let m_r = B::mat_mul_lnh(&m_m, &B::mat_mul_lnh(&swap, &m_h));
 
         // Y_M · s_{g-2}: y_m1 is safe to shift (degree < 2^{g-2}, bit g-2 always 0),
         // but y_m0 can have coefficients at index 2^{g-2} (bit g-2 set), so it
@@ -217,8 +211,8 @@ where
             p[1 << (g - 2)] = G::one(); // s_{g-2} = X_{2^{g-2}} in basis X
             p
         };
-        let (mv0, mv1) = self.basis.mat_vec_lnh(&m_m, &z_m1_ll, &r_m_ll);
-        let z_r0 = poly::add(&self.basis.poly_mul_lnh(&y_m0, &sg_minus_2), &mv0);
+        let (mv0, mv1) = B::mat_vec_lnh(&m_m, &z_m1_ll, &r_m_ll);
+        let z_r0 = poly::add(&B::poly_mul_lnh(&y_m0, &sg_minus_2), &mv0);
         let z_r1 = poly::add(&poly::shift_up(&y_m1, g - 2), &mv1); // y_m1 safe
 
         (z_r0, z_r1, m_r)
@@ -235,7 +229,7 @@ where
         st[T] = G::one();
 
         // s_t = q_t · s + r_t
-        let (q_t, r_t) = self.basis.poly_div_lnh(&st, syndrome)?;
+        let (q_t, r_t) = B::poly_div_lnh(&st, syndrome)?;
 
         // HGCD(s, r_t, t_log) => M = [m00,m01,m10,m11] with
         //   z1 = m10·s + m11·r_t
@@ -246,7 +240,7 @@ where
 
         let u1 = m[2]; // m10
         let v1 = m[3]; // m11
-        let lambda = poly::add(&u1, &self.basis.poly_mul_lnh(&v1, &q_t));
+        let lambda = poly::add(&u1, &B::poly_mul_lnh(&v1, &q_t));
 
         Some((v1, lambda))
     }
@@ -264,18 +258,16 @@ where
         // Compute parity image (v0') using LNH Eq 68
         // The first message chunk accumulates in parity.
         parity.copy_from_slice(&message[..T]);
-        self.basis
-            .ifft_scalar(parity, t_log, B::get_subspace_point_lut(T as u8));
+        K::ifft_sharded(parity, 1, t_log, T);
 
         for i in 1..k_msg / T {
             workspace[..T].copy_from_slice(&message[i * T..(i + 1) * T]);
-            let omega = B::get_subspace_point_lut(((i + 1) * T) as u8);
-            self.basis.ifft_scalar(&mut workspace[..T], t_log, omega);
+            K::ifft_sharded(&mut workspace[..T], 1, t_log, (i + 1) * T);
             parity.poly_add_in_place(&workspace[..T]);
         }
 
         // Compute parity (v0)
-        self.basis.fft_scalar(parity, t_log, G::zero());
+        K::fft_sharded(parity, 1, t_log, 0);
     }
 
     /// Computes the `parity` shards from `message` shards. The initial contents of neither `parity`
@@ -339,13 +331,10 @@ where
         for (i, chunk) in received.chunks(T).enumerate() {
             workspace.copy_from_slice(chunk);
 
-            // beta corresponds to the starting point of the i-th chunk: omega_{i*T}
-            let omega_idx = (i * T) as u8;
-            let beta = B::get_subspace_point_lut(omega_idx);
             let t_log = T.trailing_zeros() as u8;
             // Perform the partial IFFT (Algorithm 2)
             // This moves the chunk from evaluation space to basis X coefficients
-            self.basis.ifft_scalar(&mut workspace[..T], t_log, beta);
+            K::ifft_sharded(&mut workspace[..T], 1, t_log, i * T);
 
             // Accumulate into the syndrome buffer
             for (s, &w) in syndrome.iter_mut().take(T).zip(workspace[..T].iter()) {
@@ -363,9 +352,8 @@ where
         let mut workspace = [G::zero(); T];
 
         workspace[..T].copy_from_slice(&received[..T]);
-        self.basis.ifft_scalar(&mut workspace, t_log, G::zero());
-        self.basis
-            .fft_scalar(&mut workspace, t_log, B::get_subspace_point_lut(T as u8));
+        K::ifft_sharded(&mut workspace, 1, t_log, 0);
+        K::fft_sharded(&mut workspace, 1, t_log, T);
 
         received[T..].copy_from_slice(&workspace[..T]);
     }
@@ -436,9 +424,8 @@ where
         let mut error_indices: Vec<usize> = Vec::with_capacity(deg_lambda);
 
         'root: for chunk in 0..(N / T) {
-            let beta = B::get_subspace_point_lut((chunk * T) as u8);
             let mut evals = lambda;
-            self.basis.fft_scalar(&mut evals[..T], t_log, beta);
+            K::fft_sharded(&mut evals[..T], 1, t_log, chunk * T);
 
             for offset in 0..T {
                 if evals[offset] == G::zero() {
@@ -472,12 +459,11 @@ where
                 continue;
             }
 
-            let beta = B::get_subspace_point_lut((chunk * T) as u8);
-
+            let coord = chunk * T;
             let mut q_evals = v1;
             let mut lp_evals = lambda;
-            self.basis.fft_scalar(&mut q_evals[..T], t_log, beta);
-            self.basis.fft_scalar(&mut lp_evals[..T], t_log, beta);
+            K::fft_sharded(&mut q_evals[..T], 1, t_log, coord);
+            K::fft_sharded(&mut lp_evals[..T], 1, t_log, coord);
 
             for (global, offset) in chunk_errors {
                 let lp = lp_evals[offset];
@@ -642,7 +628,11 @@ where
         true
     }
 
-    pub fn locator_log_evals(&self, erasure_positions: &[u8], n_log: u8) -> [Z255; FIELD_SIZE] {
+    pub(crate) fn locator_log_evals(
+        &self,
+        erasure_positions: &[u8],
+        n_log: u8,
+    ) -> [Z255; FIELD_SIZE] {
         let n = 1usize << n_log;
         let mut ev = [Z255(0); FIELD_SIZE];
         for &pos in erasure_positions {
@@ -723,6 +713,25 @@ where
     }
 }
 
+/// Codec internals exposed for benchmarks. Not public API.
+#[cfg(feature = "unstable-internals")]
+pub trait LocatorLogEvals {
+    fn locator_log_evals(&self, erasure_positions: &[u8], n_log: u8) -> [Z255; FIELD_SIZE];
+}
+
+#[cfg(feature = "unstable-internals")]
+impl<G, B, K, L, const N: usize, const T: usize> LocatorLogEvals for Codec<G, B, K, L, N, T>
+where
+    G: Gf2p8Lut,
+    B: SubspaceBasisLut<G> + Default,
+    K: Kernel<G, B>,
+    L: ShardLayout,
+{
+    fn locator_log_evals(&self, erasure_positions: &[u8], n_log: u8) -> [Z255; FIELD_SIZE] {
+        Codec::locator_log_evals(self, erasure_positions, n_log)
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -752,7 +761,8 @@ mod test {
 
 #[cfg(test)]
 mod test_cantor_par_fst {
-    use crate::{CantorBasisLut11d, Codec, LutKernel, ParityFirst};
+    use super::{Codec, ParityFirst};
+    use crate::{CantorBasisLut11d, LutKernel};
 
     type B = CantorBasisLut11d;
     type Rs<const N: usize, const T: usize> =
@@ -763,7 +773,8 @@ mod test_cantor_par_fst {
 
 #[cfg(test)]
 mod test_std_par_fst {
-    use crate::{Codec, LutKernel, ParityFirst, StandardBasisLut11d};
+    use super::{Codec, ParityFirst};
+    use crate::{LutKernel, StandardBasisLut11d};
 
     type B = StandardBasisLut11d;
     type Rs<const N: usize, const T: usize> =
@@ -774,7 +785,8 @@ mod test_std_par_fst {
 
 #[cfg(test)]
 mod test_cantor_par_lst {
-    use crate::{CantorBasisLut11d, Codec, LutKernel, ParityLast};
+    use super::{Codec, ParityLast};
+    use crate::{CantorBasisLut11d, LutKernel};
 
     type B = CantorBasisLut11d;
     type Rs<const N: usize, const T: usize> =
@@ -785,7 +797,8 @@ mod test_cantor_par_lst {
 
 #[cfg(test)]
 mod test_std_par_lst {
-    use crate::{Codec, LutKernel, ParityLast, StandardBasisLut11d};
+    use super::{Codec, ParityLast};
+    use crate::{LutKernel, StandardBasisLut11d};
 
     type B = StandardBasisLut11d;
     type Rs<const N: usize, const T: usize> =

@@ -58,13 +58,19 @@ impl SubspaceBasisLut<Gf2p8_11d> for CantorBasisLut11d {
     }
 
     fn log_walsh_lut(k: u8) -> &'static [Z255] {
+        // Levels 1..=8 are stored at offset 2^k − 2, 510 entries in total.
+        debug_assert!((1..=8).contains(&k));
         let n = 1usize << k;
+        // SAFETY: the range n - 2..2n - 2 is bounds-checked against LOG_WALSH_TABLE, giving a
+        // &'static [u8] of n bytes. Z255 is a transparent u8, so the result covers exactly those n
+        // elements. Any u8 is a valid Z255.
         unsafe {
             &*(&generated::cantor::LOG_WALSH_TABLE[n - 2..2 * n - 2] as *const _ as *const [Z255])
         }
     }
 
     fn subspace_poly_deriv_lut() -> &'static [Gf2p8_11d; 8] {
+        // SAFETY: Gf2p8_11d is a transparent u8 and SUBSPACE_POLY_DERIVS has 8 elements.
         unsafe { &*(&generated::cantor::SUBSPACE_POLY_DERIVS as *const _ as *const [Gf2p8_11d; 8]) }
     }
 
@@ -94,7 +100,12 @@ impl SubspaceBasisLut<Gf2p8_11d> for StandardBasisLut11d {
     }
 
     fn log_walsh_lut(k: u8) -> &'static [Z255] {
+        // Levels 1..=8 are stored at offset 2^k − 2, 510 entries in total.
+        debug_assert!((1..=8).contains(&k));
         let n = 1usize << k;
+        // SAFETY: the range n - 2..2n - 2 is bounds-checked against LOG_WALSH_TABLE, giving a
+        // &'static [u8] of n bytes. Z255 is a transparent u8, so the result covers exactly those n
+        // elements. Any u8 is a valid Z255.
         unsafe {
             &*(&generated::standard::LOG_WALSH_TABLE[n - 2..2 * n - 2] as *const _
                 as *const [Z255])
@@ -102,6 +113,7 @@ impl SubspaceBasisLut<Gf2p8_11d> for StandardBasisLut11d {
     }
 
     fn subspace_poly_deriv_lut() -> &'static [Gf2p8_11d; 8] {
+        // SAFETY: Gf2p8_11d is a transparent u8 and SUBSPACE_POLY_DERIVS has 8 elements.
         unsafe {
             &*(&generated::standard::SUBSPACE_POLY_DERIVS as *const _ as *const [Gf2p8_11d; 8])
         }
@@ -149,15 +161,13 @@ mod tests {
         const DEGREE_A: usize = 3;
         const DEGREE_B: usize = 5;
 
-        let basis = CantorBasisLut11d;
-
         let mut a = [0.into(); FIELD_SIZE];
         a[DEGREE_A] = 1.into();
 
         let mut b = [0.into(); FIELD_SIZE];
         b[DEGREE_B] = 1.into();
 
-        let result = basis.poly_mul_lnh(&a, &b);
+        let result = CantorBasisLut11d::poly_mul_lnh(&a, &b);
 
         assert_eq!(result.degree().unwrap(), DEGREE_A + DEGREE_B);
     }

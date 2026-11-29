@@ -1,20 +1,18 @@
 mod common;
 
-#[cfg(native_avx2)]
-use additive_fft_reed_solomon::kernel::avx2_kernel::Avx2Kernel;
-#[cfg(native_gfni)]
-use additive_fft_reed_solomon::kernel::gfni_kernel::GfniKernel;
-#[cfg(native_neon)]
-use additive_fft_reed_solomon::kernel::neon_kernel::NeonKernel;
-#[cfg(native_sse2)]
-use additive_fft_reed_solomon::kernel::sse2_kernel::Sse2Kernel;
-#[cfg(native_ssse3)]
-use additive_fft_reed_solomon::kernel::ssse3_kernel::Ssse3Kernel;
-use additive_fft_reed_solomon::{
-    codec::{Codec, ParityFirst, ShardLayout},
-    gf2p8lut::SubspaceBasisLut,
-    kernel::{Kernel, lut_kernel::LutKernel},
-    poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d},
+#[cfg(target_feature = "avx2")]
+use additive_fft_reed_solomon::unstable::Avx2Kernel;
+#[cfg(avx512_gfni)]
+use additive_fft_reed_solomon::unstable::GfniKernel;
+#[cfg(neon)]
+use additive_fft_reed_solomon::unstable::NeonKernel;
+#[cfg(target_feature = "sse2")]
+use additive_fft_reed_solomon::unstable::Sse2Kernel;
+#[cfg(target_feature = "ssse3")]
+use additive_fft_reed_solomon::unstable::Ssse3Kernel;
+use additive_fft_reed_solomon::unstable::{
+    CantorBasisLut11d, Codec, Kernel, LutKernel, ParityFirst, ShardLayout, StandardBasisLut11d,
+    SubspaceBasisLut,
 };
 use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d};
 use common::*;
@@ -111,7 +109,7 @@ fn bench_recover_erasures_sharded_clobber(c: &mut Criterion) {
     // 65600 = 64 x 1025 rather than 2^16: a power-of-two stride makes shards share cache sets
     // and 4K-alias, so timings depend on page placement instead of on the code.
     for shard_len in [64, 1024, 65600] {
-        #[cfg(native_gfni)]
+        #[cfg(avx512_gfni)]
         bench_params!(
             group,
             shard_len,
@@ -138,7 +136,7 @@ fn bench_recover_erasures_sharded_clobber(c: &mut Criterion) {
             ]
         );
 
-        #[cfg(native_gfni)]
+        #[cfg(avx512_gfni)]
         bench_params!(
             group,
             shard_len,
@@ -165,7 +163,7 @@ fn bench_recover_erasures_sharded_clobber(c: &mut Criterion) {
             ]
         );
 
-        #[cfg(native_avx2)]
+        #[cfg(target_feature = "avx2")]
         bench_params!(
             group,
             shard_len,
@@ -192,7 +190,7 @@ fn bench_recover_erasures_sharded_clobber(c: &mut Criterion) {
             ]
         );
 
-        #[cfg(native_avx2)]
+        #[cfg(target_feature = "avx2")]
         bench_params!(
             group,
             shard_len,
@@ -219,7 +217,7 @@ fn bench_recover_erasures_sharded_clobber(c: &mut Criterion) {
             ]
         );
 
-        #[cfg(native_ssse3)]
+        #[cfg(target_feature = "ssse3")]
         bench_params!(
             group,
             shard_len,
@@ -246,7 +244,7 @@ fn bench_recover_erasures_sharded_clobber(c: &mut Criterion) {
             ]
         );
 
-        #[cfg(native_ssse3)]
+        #[cfg(target_feature = "ssse3")]
         bench_params!(
             group,
             shard_len,
@@ -273,7 +271,7 @@ fn bench_recover_erasures_sharded_clobber(c: &mut Criterion) {
             ]
         );
 
-        #[cfg(native_sse2)]
+        #[cfg(target_feature = "sse2")]
         bench_params!(
             group,
             shard_len,
@@ -300,7 +298,7 @@ fn bench_recover_erasures_sharded_clobber(c: &mut Criterion) {
             ]
         );
 
-        #[cfg(native_sse2)]
+        #[cfg(target_feature = "sse2")]
         bench_params!(
             group,
             shard_len,
@@ -327,7 +325,7 @@ fn bench_recover_erasures_sharded_clobber(c: &mut Criterion) {
             ]
         );
 
-        #[cfg(native_neon)]
+        #[cfg(neon)]
         bench_params!(
             group,
             shard_len,
@@ -354,7 +352,7 @@ fn bench_recover_erasures_sharded_clobber(c: &mut Criterion) {
             ]
         );
 
-        #[cfg(native_neon)]
+        #[cfg(neon)]
         bench_params!(
             group,
             shard_len,

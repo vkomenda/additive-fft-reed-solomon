@@ -11,14 +11,6 @@ pub trait PolySliceArith<G: Gf2p8>: AsRef<[G]> {
             .find(|(_, c)| **c != G::zero())
             .map(|(i, _)| i)
     }
-
-    fn leading_coeff(&self) -> G {
-        let coeffs = self.as_ref();
-        coeffs
-            .get(self.degree().unwrap_or(0))
-            .copied()
-            .unwrap_or(G::zero())
-    }
 }
 
 impl<G: Gf2p8Lut, T: AsRef<[G]>> PolySliceArith<G> for T {}
@@ -72,118 +64,13 @@ pub mod poly {
         out[shift..].copy_from_slice(&p[..N - shift]);
         out
     }
-
-    /// Derivative in the LNH basis based on Eq 82
-    pub fn deriv_lnh<G: Gf2p8Lut, const N: usize>(coeffs: &[G; N]) -> [G; N] {
-        let mut res = [G::zero(); N];
-
-        let n = coeffs.len();
-        if n <= 1 {
-            return res;
-        }
-
-        res[..n].copy_from_slice(coeffs);
-
-        let m = n.trailing_zeros() as usize;
-
-        for j in 1..=m {
-            let half = 1 << (j - 1);
-            let step = 1 << j;
-            for start in (0..n).step_by(step) {
-                for i in 0..half {
-                    // Eq 82 simplified: The derivative of the upper half
-                    // interacts with the subspace derivative.
-                    res[start + i] = res[start + i].add(res[start + i + half]);
-                }
-            }
-        }
-
-        res
-    }
 }
 
-/// Basis-dependent polynomial arithmetic.
-pub trait SubspaceBasisPolySliceArith<G: Gf2p8Lut>: SubspaceBasisLut<G> {
-    /// Algorithm 1 in LNH paper.
-    ///
-    /// The input coefficients `coeff` represent a polynomial in the basis X. That is,
-    /// a polynomial $\Sum_{i=0}^{2^k - 1} d_i X_i(x)$, for $d_i$ in `coeff`.
-    ///
-    /// The function outputs, in `coeff`, the evaluations of the input polynomial at points
-    /// $\omega_i + \beta$ where $\omega_i$ are the points of the subspace $V_k$,
-    /// for $0 \le i < 2^k$.
-    fn fft_scalar(&self, coeffs: &mut [G], k: u8, beta: G) {
-        if k == 0 {
-            return;
-        }
-
-        let half = 1 << (k - 1);
-
-        // Fetch the twiddle factor T = s_{k-1}(beta)
-        let twiddle = Self::eval_subspace_poly_lut(k - 1, beta);
-
-        // Butterfly stage (line 3-6)
-        for i in 0..half {
-            let d_i = coeffs[i];
-            let d_i_half = coeffs[i + half];
-
-            // g_i_0 = d_i + T * d_{i+half}
-            let g_i_0 = d_i.add(twiddle.mul(d_i_half));
-
-            // g_i_1 = g_i_0 + d_{i+half}
-            // This is equivalent to d_i + (T + 1) * d_{i+half}
-            let g_i_1 = g_i_0.add(d_i_half);
-
-            coeffs[i] = g_i_0;
-            coeffs[i + half] = g_i_1;
-        }
-
-        // Recursive calls (line 7-8)
-        // Left branch: FFT(g_0, k-1, beta)
-        self.fft_scalar(&mut coeffs[..half], k - 1, beta);
-
-        // Right branch: FFT(g_1, k-1, v_{k-1} + beta)
-        let next_beta = beta.add(Self::get_basis_point_lut(k - 1));
-        self.fft_scalar(&mut coeffs[half..], k - 1, next_beta);
-    }
-
-    /// Algorithm 2 in LNH paper.
-    fn ifft_scalar(&self, evals: &mut [G], k: u8, beta: G) {
-        if k == 0 {
-            return;
-        }
-
-        let half = 1 << (k - 1);
-
-        self.ifft_scalar(&mut evals[..half], k - 1, beta);
-
-        let next_beta = beta.add(Self::get_basis_point_lut(k - 1));
-        self.ifft_scalar(&mut evals[half..], k - 1, next_beta);
-
-        let twiddle = Self::eval_subspace_poly_lut(k - 1, beta);
-
-        for i in 0..half {
-            let g_i_0 = evals[i];
-            let g_i_1 = evals[i + half];
-
-            let d_i_half = g_i_0.add(g_i_1);
-            let d_i = g_i_0.add(twiddle.mul(d_i_half));
-
-            evals[i] = d_i;
-            evals[i + half] = d_i_half;
-        }
-    }
-}
-
-impl<G: Gf2p8Lut, T: SubspaceBasisLut<G>> SubspaceBasisPolySliceArith<G> for T {}
-
-pub trait SubspaceBasisPolyArith<G: Gf2p8Lut, const N: usize>:
-    SubspaceBasisPolySliceArith<G>
-{
+pub trait SubspaceBasisPolyArith<G: Gf2p8Lut, const N: usize>: SubspaceBasisLut<G> {
     /// Polynomial multiplication in the basis X.
     ///
     /// As defined in Appendix A of the LNH paper.
-    fn poly_mul_lnh(&self, a: &[G; N], b: &[G; N]) -> [G; N] {
+    fn poly_mul_lnh(a: &[G; N], b: &[G; N]) -> [G; N] {
         let deg_a = if let Some(deg) = a.degree() {
             deg
         } else {
@@ -198,14 +85,15 @@ pub trait SubspaceBasisPolyArith<G: Gf2p8Lut, const N: usize>:
 
         // Determine the smallest power-of-2 size n >= deg_a + deg_b + 1
         let n = (deg_a + deg_b + 1).next_power_of_two();
+        debug_assert!(n <= N);
         let n_log = n.trailing_zeros() as u8;
 
         let mut va = *a;
         let mut vb = *b;
 
         // Transform to evaluation space
-        self.fft_scalar(&mut va[..n], n_log, G::zero());
-        self.fft_scalar(&mut vb[..n], n_log, G::zero());
+        Self::fft_sharded_recursive(&mut va[..n], 1, n_log, G::zero());
+        Self::fft_sharded_recursive(&mut vb[..n], 1, n_log, G::zero());
 
         // Pointwise multiplication
         for i in 0..n {
@@ -213,12 +101,12 @@ pub trait SubspaceBasisPolyArith<G: Gf2p8Lut, const N: usize>:
         }
 
         // Transform back to coefficient space
-        self.ifft_scalar(&mut va[..n], n_log, G::zero());
+        Self::ifft_sharded_recursive(&mut va[..n], 1, n_log, G::zero());
 
         va
     }
 
-    fn poly_div_lnh(&self, a: &[G; N], b: &[G; N]) -> Option<([G; N], [G; N])> {
+    fn poly_div_lnh(a: &[G; N], b: &[G; N]) -> Option<([G; N], [G; N])> {
         let b_deg = b.degree()?;
 
         let mut r = *a;
@@ -234,7 +122,7 @@ pub trait SubspaceBasisPolyArith<G: Gf2p8Lut, const N: usize>:
             // norm(X)_{deg_diff} · b, with unit coefficient.
             let mut unit = [G::zero(); N];
             unit[deg_diff] = G::one();
-            let product = self.poly_mul_lnh(&unit, b);
+            let product = Self::poly_mul_lnh(&unit, b);
 
             // The leading coefficient is b_lc only in the Cantor basis. In general, carries scale
             // it by p_{r_deg} / (p_{deg_diff} p_{b_deg}) where p_t is the normalisation constant
@@ -256,56 +144,37 @@ pub trait SubspaceBasisPolyArith<G: Gf2p8Lut, const N: usize>:
         Some((q, r))
     }
 
-    /// Division in the monomial basis.
-    /// s_t(x) = q_t(x) * s(x) + r_t(x)
-    fn poly_div_mon(&self, a: &[G], b: &[G]) -> Option<([G; N], [G; N])> {
-        let a_deg = if let Some(deg) = a.degree() {
-            deg
-        } else {
-            return Some(([G::zero(); N], [G::zero(); N]));
-        };
-
-        let mut r = [G::zero(); N];
-        r.copy_from_slice(a);
-        let mut q = [G::zero(); N];
-        let b_deg = b.degree()?;
-        let b_lc_inv = b[b_deg].inv_lut();
-
-        for i in (b_deg..a_deg + 1).rev() {
-            let factor = r[i].mul(b_lc_inv);
-            q[i - b_deg] = factor;
-            for j in 0..=b_deg {
-                r[i - b_deg + j] = r[i - b_deg + j].add(factor.mul(b[j]));
-            }
-        }
-        Some((q, r))
-    }
-
     // 2×2 matrix helpers (row-major: [m00, m01, m10, m11])
-    fn mat_vec_lnh(&self, m: &[[G; N]; 4], v0: &[G; N], v1: &[G; N]) -> ([G; N], [G; N]) {
+    fn mat_vec_lnh(m: &[[G; N]; 4], v0: &[G; N], v1: &[G; N]) -> ([G; N], [G; N]) {
         (
-            poly::add(&self.poly_mul_lnh(&m[0], v0), &self.poly_mul_lnh(&m[1], v1)),
-            poly::add(&self.poly_mul_lnh(&m[2], v0), &self.poly_mul_lnh(&m[3], v1)),
+            poly::add(
+                &Self::poly_mul_lnh(&m[0], v0),
+                &Self::poly_mul_lnh(&m[1], v1),
+            ),
+            poly::add(
+                &Self::poly_mul_lnh(&m[2], v0),
+                &Self::poly_mul_lnh(&m[3], v1),
+            ),
         )
     }
 
-    fn mat_mul_lnh(&self, a: &[[G; N]; 4], b: &[[G; N]; 4]) -> [[G; N]; 4] {
+    fn mat_mul_lnh(a: &[[G; N]; 4], b: &[[G; N]; 4]) -> [[G; N]; 4] {
         [
             poly::add(
-                &self.poly_mul_lnh(&a[0], &b[0]),
-                &self.poly_mul_lnh(&a[1], &b[2]),
+                &Self::poly_mul_lnh(&a[0], &b[0]),
+                &Self::poly_mul_lnh(&a[1], &b[2]),
             ),
             poly::add(
-                &self.poly_mul_lnh(&a[0], &b[1]),
-                &self.poly_mul_lnh(&a[1], &b[3]),
+                &Self::poly_mul_lnh(&a[0], &b[1]),
+                &Self::poly_mul_lnh(&a[1], &b[3]),
             ),
             poly::add(
-                &self.poly_mul_lnh(&a[2], &b[0]),
-                &self.poly_mul_lnh(&a[3], &b[2]),
+                &Self::poly_mul_lnh(&a[2], &b[0]),
+                &Self::poly_mul_lnh(&a[3], &b[2]),
             ),
             poly::add(
-                &self.poly_mul_lnh(&a[2], &b[1]),
-                &self.poly_mul_lnh(&a[3], &b[3]),
+                &Self::poly_mul_lnh(&a[2], &b[1]),
+                &Self::poly_mul_lnh(&a[3], &b[3]),
             ),
         ]
     }
