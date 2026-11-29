@@ -195,3 +195,8 @@ mod neon {
     use crate::NeonKernel as K;
     kernel_tests!(K);
 }
+
+mod lut {
+    use crate::LutKernel as K;
+    kernel_tests!(K);
+}

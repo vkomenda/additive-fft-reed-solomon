@@ -1,4 +1,4 @@
-use super::{Kernel, shard_groups};
+use super::{Dit2Node, Dit4Node, Kernel, ShardTuple};
 use crate::gf2p8lut::{Gf2p8Lut, SubspaceBasisLut};
 use crate::poly_11d_lut::generated::{EXP_TABLE, MUL_TABLE, cantor, standard};
 use crate::poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d};
@@ -21,6 +21,11 @@ pub mod unrolled_11d_standard {
     ));
 }
 
+#[inline]
+fn mul<G: Gf2p8>(x: G, m: Multiplier) -> G {
+    G::from(m[x.into_usize()])
+}
+
 /// Forward butterfly on one shard pair.
 fn butterfly_fwd<G: Gf2p8>(a: &mut [G], b: &mut [G], _len: usize, lut: &[u8; FIELD_SIZE]) {
     for (ai, bi) in a.iter_mut().zip(b.iter_mut()) {
@@ -38,142 +43,100 @@ fn butterfly_inv<G: Gf2p8>(a: &mut [G], b: &mut [G], _len: usize, lut: &[u8; FIE
     }
 }
 
-fn butterfly_fwd_dit2<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m: Multiplier,
-) {
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, base, d) {
-        for (ai, bi) in a.iter_mut().zip(b.iter_mut()) {
-            *ai = ai.add(G::from(m[bi.into_usize()])); // g0 = a + T*b
-            *bi = bi.add(*ai); // g1 = g0 + b
+fn butterfly_fwd_dit2<G: Gf2p8>(node: Dit2Node<'_, G>, m: Multiplier) {
+    for [s0, s1] in node.split().map(ShardTuple::into_shards) {
+        for (x, y) in s0.iter_mut().zip(s1) {
+            *x = x.add(mul(*y, m)); // g0 = a + T*b
+            *y = y.add(*x); // g1 = g0 + b
         }
     }
 }
 
-fn butterfly_fwd_dit2_zero<G: Gf2p8>(shards: &mut [G], shard_len: usize, base: usize, d: usize) {
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, base, d) {
-        for (ai, bi) in a.iter_mut().zip(b.iter_mut()) {
-            *bi = bi.add(*ai); // g1 = g0 + b
+fn butterfly_fwd_dit2_zero<G: Gf2p8>(node: Dit2Node<'_, G>) {
+    for [s0, s1] in node.split().map(ShardTuple::into_shards) {
+        for (x, y) in s0.iter_mut().zip(s1) {
+            *y = y.add(*x); // g1 = g0 + b
         }
     }
 }
 
-fn butterfly_inv_dit2<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m: Multiplier,
-) {
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, base, d) {
-        for (ai, bi) in a.iter_mut().zip(b.iter_mut()) {
-            *bi = bi.add(*ai); //  d' = g0 + g1
-            *ai = ai.add(G::from(m[bi.into_usize()])); //  d = g0 + T*d'
+fn butterfly_inv_dit2<G: Gf2p8>(node: Dit2Node<'_, G>, m: Multiplier) {
+    for [s0, s1] in node.split().map(ShardTuple::into_shards) {
+        for (x, y) in s0.iter_mut().zip(s1) {
+            *y = y.add(*x); //  d' = g0 + g1
+            *x = x.add(mul(*y, m)); //  d = g0 + T*d'
         }
     }
 }
 
 fn butterfly_fwd_dit4<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
+    node: Dit4Node<'_, G>,
     m01: Multiplier,
     m23: Multiplier,
     m02: Multiplier,
 ) {
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        for (((w0, w1), w2), w3) in s0
-            .iter_mut()
-            .zip(s1.iter_mut())
-            .zip(s2.iter_mut())
-            .zip(s3.iter_mut())
-        {
-            *w0 = w0.add(G::from(m02[w2.into_usize()]));
-            *w1 = w1.add(G::from(m02[w3.into_usize()]));
-            *w2 = w2.add(*w0);
-            *w3 = w3.add(*w1);
-            *w0 = w0.add(G::from(m01[w1.into_usize()]));
-            *w2 = w2.add(G::from(m23[w3.into_usize()]));
-            *w1 = w1.add(*w0);
-            *w3 = w3.add(*w2);
+    for [s0, s1, s2, s3] in node.split().map(ShardTuple::into_shards) {
+        for (((x0, x1), x2), x3) in s0.iter_mut().zip(s1).zip(s2).zip(s3) {
+            let (mut w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
+            w0 = w0.add(mul(w2, m02));
+            w1 = w1.add(mul(w3, m02));
+            w2 = w2.add(w0);
+            w3 = w3.add(w1);
+            w0 = w0.add(mul(w1, m01));
+            w2 = w2.add(mul(w3, m23));
+            w1 = w1.add(w0);
+            w3 = w3.add(w2);
+            (*x0, *x1, *x2, *x3) = (w0, w1, w2, w3);
         }
     }
 }
 
-fn butterfly_fwd_dit4_zero<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m23: Multiplier,
-) {
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        for (((w0, w1), w2), w3) in s0
-            .iter()
-            .zip(s1.iter_mut())
-            .zip(s2.iter_mut())
-            .zip(s3.iter_mut())
-        {
-            *w2 = w2.add(*w0);
-            *w3 = w3.add(*w1);
-            *w2 = w2.add(G::from(m23[w3.into_usize()]));
-            *w1 = w1.add(*w0);
-            *w3 = w3.add(*w2);
+fn butterfly_fwd_dit4_zero<G: Gf2p8>(node: Dit4Node<'_, G>, m23: Multiplier) {
+    for [s0, s1, s2, s3] in node.split().map(ShardTuple::into_shards) {
+        for (((x0, x1), x2), x3) in s0.iter_mut().zip(s1).zip(s2).zip(s3) {
+            let (w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
+            w2 = w2.add(w0);
+            w3 = w3.add(w1);
+            w2 = w2.add(mul(w3, m23));
+            w1 = w1.add(w0);
+            w3 = w3.add(w2);
+            (*x1, *x2, *x3) = (w1, w2, w3);
         }
     }
 }
 
 fn butterfly_inv_dit4<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
+    node: Dit4Node<'_, G>,
     m01: Multiplier,
     m23: Multiplier,
     m02: Multiplier,
 ) {
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        for (((w0, w1), w2), w3) in s0
-            .iter_mut()
-            .zip(s1.iter_mut())
-            .zip(s2.iter_mut())
-            .zip(s3.iter_mut())
-        {
-            *w3 = w3.add(*w2);
-            *w1 = w1.add(*w0);
-            *w2 = w2.add(G::from(m23[w3.into_usize()]));
-            *w0 = w0.add(G::from(m01[w1.into_usize()]));
-            *w3 = w3.add(*w1);
-            *w2 = w2.add(*w0);
-            *w1 = w1.add(G::from(m02[w3.into_usize()]));
-            *w0 = w0.add(G::from(m02[w2.into_usize()]));
+    for [s0, s1, s2, s3] in node.split().map(ShardTuple::into_shards) {
+        for (((x0, x1), x2), x3) in s0.iter_mut().zip(s1).zip(s2).zip(s3) {
+            let (mut w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
+            w3 = w3.add(w2);
+            w1 = w1.add(w0);
+            w2 = w2.add(mul(w3, m23));
+            w0 = w0.add(mul(w1, m01));
+            w3 = w3.add(w1);
+            w2 = w2.add(w0);
+            w1 = w1.add(mul(w3, m02));
+            w0 = w0.add(mul(w2, m02));
+            (*x0, *x1, *x2, *x3) = (w0, w1, w2, w3);
         }
     }
 }
 
-fn butterfly_inv_dit4_zero<G: Gf2p8>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m23: Multiplier,
-) {
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        for (((w0, w1), w2), w3) in s0
-            .iter()
-            .zip(s1.iter_mut())
-            .zip(s2.iter_mut())
-            .zip(s3.iter_mut())
-        {
-            *w3 = w3.add(*w2);
-            *w1 = w1.add(*w0);
-            *w2 = w2.add(G::from(m23[w3.into_usize()]));
-            *w3 = w3.add(*w1);
-            *w2 = w2.add(*w0);
+fn butterfly_inv_dit4_zero<G: Gf2p8>(node: Dit4Node<'_, G>, m23: Multiplier) {
+    for [s0, s1, s2, s3] in node.split().map(ShardTuple::into_shards) {
+        for (((x0, x1), x2), x3) in s0.iter_mut().zip(s1).zip(s2).zip(s3) {
+            let (w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
+            w3 = w3.add(w2);
+            w1 = w1.add(w0);
+            w2 = w2.add(mul(w3, m23));
+            w3 = w3.add(w1);
+            w2 = w2.add(w0);
+            (*x1, *x2, *x3) = (w1, w2, w3);
         }
     }
 }
@@ -260,21 +223,21 @@ pub(crate) fn ifft_sharded_recursive<G: Gf2p8Lut, B: SubspaceBasisLut<G>>(
 pub(crate) fn scale<G: Gf2p8Lut>(src: &[G], dst: &mut [G], scalar: G) {
     let lut = &MUL_TABLE[scalar.into_usize()];
     for (d, s) in dst.iter_mut().zip(src.iter()) {
-        *d = G::from(lut[s.into_usize()]);
+        *d = mul(*s, lut);
     }
 }
 
 pub(crate) fn scale_add<G: Gf2p8Lut>(src: &[G], dst: &mut [G], scalar: G) {
     let lut = &MUL_TABLE[scalar.into_usize()];
     for (d, s) in dst.iter_mut().zip(src.iter()) {
-        *d = d.add(G::from(lut[s.into_usize()]));
+        *d = d.add(mul(*s, lut));
     }
 }
 
 pub(crate) fn scale_in_place<G: Gf2p8Lut>(dst: &mut [G], scalar: G) {
     let lut = &MUL_TABLE[scalar.into_usize()];
-    for b in dst.iter_mut() {
-        *b = G::from(lut[b.into_usize()]);
+    for d in dst.iter_mut() {
+        *d = mul(*d, lut);
     }
 }
 
@@ -296,72 +259,42 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for LutKernel<Gf2p8_11d, CantorBasisLu
         m[1] == 0
     }
 
-    fn butterfly_fwd_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
-        butterfly_fwd_dit2(shards, shard_len, base, d, m);
+    fn butterfly_fwd_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        butterfly_fwd_dit2(node, m);
     }
 
-    fn butterfly_fwd_dit2_zero(shards: &mut [Gf2p8_11d], shard_len: usize, base: usize, d: usize) {
-        butterfly_fwd_dit2_zero(shards, shard_len, base, d);
+    fn butterfly_fwd_dit2_zero(node: Dit2Node<'_, Gf2p8_11d>) {
+        butterfly_fwd_dit2_zero(node);
     }
 
     fn butterfly_fwd_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
-        butterfly_fwd_dit4(shards, shard_len, base, d, m01, m23, m02);
+        butterfly_fwd_dit4(node, m01, m23, m02);
     }
 
-    fn butterfly_fwd_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
-        butterfly_fwd_dit4_zero(shards, shard_len, base, d, m23);
+    fn butterfly_fwd_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        butterfly_fwd_dit4_zero(node, m23);
     }
 
-    fn butterfly_inv_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
-        butterfly_inv_dit2(shards, shard_len, base, d, m);
+    fn butterfly_inv_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        butterfly_inv_dit2(node, m);
     }
 
     fn butterfly_inv_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
-        butterfly_inv_dit4(shards, shard_len, base, d, m01, m23, m02);
+        butterfly_inv_dit4(node, m01, m23, m02);
     }
 
-    fn butterfly_inv_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
-        butterfly_inv_dit4_zero(shards, shard_len, base, d, m23);
+    fn butterfly_inv_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        butterfly_inv_dit4_zero(node, m23);
     }
 
     fn fft_sharded_zero_padded(shards: &mut [Gf2p8_11d], shard_len: usize, k: u8, log_support: u8) {
@@ -709,72 +642,42 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for LutKernel<Gf2p8_11d, StandardBas
         m[1] == 0
     }
 
-    fn butterfly_fwd_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
-        butterfly_fwd_dit2(shards, shard_len, base, d, m);
+    fn butterfly_fwd_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        butterfly_fwd_dit2(node, m);
     }
 
-    fn butterfly_fwd_dit2_zero(shards: &mut [Gf2p8_11d], shard_len: usize, base: usize, d: usize) {
-        butterfly_fwd_dit2_zero(shards, shard_len, base, d);
+    fn butterfly_fwd_dit2_zero(node: Dit2Node<'_, Gf2p8_11d>) {
+        butterfly_fwd_dit2_zero(node);
     }
 
     fn butterfly_fwd_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
-        butterfly_fwd_dit4(shards, shard_len, base, d, m01, m23, m02);
+        butterfly_fwd_dit4(node, m01, m23, m02);
     }
 
-    fn butterfly_fwd_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
-        butterfly_fwd_dit4_zero(shards, shard_len, base, d, m23);
+    fn butterfly_fwd_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        butterfly_fwd_dit4_zero(node, m23);
     }
 
-    fn butterfly_inv_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
-        butterfly_inv_dit2(shards, shard_len, base, d, m);
+    fn butterfly_inv_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
+        butterfly_inv_dit2(node, m);
     }
 
     fn butterfly_inv_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
-        butterfly_inv_dit4(shards, shard_len, base, d, m01, m23, m02);
+        butterfly_inv_dit4(node, m01, m23, m02);
     }
 
-    fn butterfly_inv_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
-        butterfly_inv_dit4_zero(shards, shard_len, base, d, m23);
+    fn butterfly_inv_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
+        butterfly_inv_dit4_zero(node, m23);
     }
 
     fn fft_sharded_zero_padded(shards: &mut [Gf2p8_11d], shard_len: usize, k: u8, log_support: u8) {

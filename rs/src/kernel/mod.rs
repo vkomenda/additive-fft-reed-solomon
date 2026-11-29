@@ -18,7 +18,7 @@ pub mod ssse3_kernel;
 use crate::gf2p8lut::{Gf2p8Lut, SubspaceBasisLut};
 use crate::poly_arith::PolyMutSliceArith;
 use additive_fft_reed_solomon_gf2p8::Z255;
-use node::{Dit2Node, Dit4Node, Node};
+use node::{Dit2Node, Dit4Node, Node, ShardTuple};
 
 pub trait Kernel<G: Gf2p8Lut, B: SubspaceBasisLut<G>> {
     const ALIGN: usize;

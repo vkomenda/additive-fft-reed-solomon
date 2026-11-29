@@ -1,4 +1,4 @@
-use super::{Dit2Node, Dit4Node, Kernel, ShardTuple, shard_groups};
+use super::{Dit2Node, Dit4Node, Kernel};
 use crate::poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d};
 use crate::{
     gf2p8lut::{Gf2p8Lut, SubspaceBasisLut},
@@ -918,85 +918,55 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for Avx2Kernel<Gf2p8_11d, CantorBasisL
         m[0][1] == 0
     }
 
-    fn butterfly_fwd_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
+    fn butterfly_fwd_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
         unsafe {
-            butterfly_fwd_dit2(shards, shard_len, base, d, m);
+            butterfly_fwd_dit2(node, m);
         }
     }
 
-    fn butterfly_fwd_dit2_zero(shards: &mut [Gf2p8_11d], shard_len: usize, base: usize, d: usize) {
+    fn butterfly_fwd_dit2_zero(node: Dit2Node<'_, Gf2p8_11d>) {
         unsafe {
-            butterfly_fwd_dit2_zero(shards, shard_len, base, d);
+            butterfly_fwd_dit2_zero(node);
         }
     }
 
     fn butterfly_fwd_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
         unsafe {
-            butterfly_fwd_dit4(shards, shard_len, base, d, m01, m23, m02);
+            butterfly_fwd_dit4(node, m01, m23, m02);
         }
     }
 
-    fn butterfly_fwd_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
+    fn butterfly_fwd_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
         unsafe {
-            butterfly_fwd_dit4_zero(shards, shard_len, base, d, m23);
+            butterfly_fwd_dit4_zero(node, m23);
         }
     }
 
-    fn butterfly_inv_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
+    fn butterfly_inv_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
         unsafe {
-            butterfly_inv_dit2(shards, shard_len, base, d, m);
+            butterfly_inv_dit2(node, m);
         }
     }
 
     fn butterfly_inv_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
         unsafe {
-            butterfly_inv_dit4(shards, shard_len, base, d, m01, m23, m02);
+            butterfly_inv_dit4(node, m01, m23, m02);
         }
     }
 
-    fn butterfly_inv_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
+    fn butterfly_inv_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
         unsafe {
-            butterfly_inv_dit4_zero(shards, shard_len, base, d, m23);
+            butterfly_inv_dit4_zero(node, m23);
         }
     }
 
@@ -1198,7 +1168,7 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for Avx2Kernel<Gf2p8_11d, StandardBa
 }
 
 #[cfg(test)]
-#[cfg(native_avx2)]
+#[cfg(target_feature = "avx2")]
 mod test {
     use super::*;
     use additive_fft_reed_solomon_gf2p8::Gf2p8_11d;

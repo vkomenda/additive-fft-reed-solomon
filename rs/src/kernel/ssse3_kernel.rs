@@ -1,4 +1,4 @@
-use super::{Dit2Node, Dit4Node, Kernel, ShardTuple};
+use super::{Dit2Node, Dit4Node, Kernel};
 use crate::poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d};
 use crate::{
     gf2p8lut::{Gf2p8Lut, SubspaceBasisLut},
@@ -316,7 +316,6 @@ fn scale_add<G: Gf2p8>(src: &[G], dst: &mut [G], m: Multiplier) {
 
 #[target_feature(enable = "ssse3")]
 fn scale_in_place<G: Gf2p8>(dst: &mut [G], m: Multiplier) {
-    debug_assert_eq!(src.len(), dst.len());
     let (m_lo, m_hi) = load_mul_table(m);
 
     let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();

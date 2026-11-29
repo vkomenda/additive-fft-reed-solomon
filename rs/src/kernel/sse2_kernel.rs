@@ -1,4 +1,4 @@
-use super::{Kernel, shard_groups};
+use super::{Dit2Node, Dit4Node, Kernel};
 use crate::gf2p8lut::{Gf2p8Lut, SubspaceBasisLut};
 use crate::poly_11d_lut::generated::{EXP_TABLE, cantor, standard};
 use crate::poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d};
@@ -6,7 +6,25 @@ use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d, Z255};
 use core::arch::x86_64::*;
 use std::marker::PhantomData;
 
+const W: usize = 16;
+
 type Multiplier = u8;
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn load<T: Copy>(chunk: &[T; W]) -> __m128i {
+    // Panic at compile time if the element type is not a byte.
+    const { assert!(size_of::<T>() == 1) };
+    // SAFETY: `chunk` is a valid reference to 16 bytes. loadu has no alignment requirement.
+    unsafe { _mm_loadu_si128(chunk.as_ptr().cast()) }
+}
+
+#[inline]
+#[target_feature(enable = "sse2")]
+fn store<G: Gf2p8>(chunk: &mut [G; W], v: __m128i) {
+    // SAFETY: `chunk` is a valid reference to 16 bytes. storeu has no alignment requirement.
+    unsafe { _mm_storeu_si128(chunk.as_mut_ptr().cast(), v) }
+}
 
 /// x · 2 in GF(2^8) mod G::POLY, bytewise.
 #[inline]
@@ -43,30 +61,19 @@ fn mul_vec_inner(mut x: __m128i, tv: &[__m128i; 8]) -> __m128i {
 }
 
 #[target_feature(enable = "sse2")]
-fn butterfly_fwd_dit2<G: Gf2p8Lut>(
-    shards: &mut [G],
-    shard_len: usize,
-    start: usize,
-    d: usize,
-    m: Multiplier,
-) {
+fn butterfly_fwd_dit2<G: Gf2p8Lut>(node: Dit2Node<'_, G>, m: Multiplier) {
     let mv = mul_consts::<G>(m);
 
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, start, d) {
-        let (pa, pb) = (a.as_mut_ptr() as *mut u8, b.as_mut_ptr() as *mut u8);
-        let mut i = 0;
-        while i + 16 <= shard_len {
-            unsafe {
-                let va = _mm_loadu_si128(pa.add(i) as *const __m128i);
-                let vb = _mm_loadu_si128(pb.add(i) as *const __m128i);
-                let va = _mm_xor_si128(va, mul_vec_inner(vb, &mv)); // g0 = a + T·b
-                let vb = _mm_xor_si128(vb, va); // g1 = b + g0
-                _mm_storeu_si128(pa.add(i) as *mut __m128i, va);
-                _mm_storeu_si128(pb.add(i) as *mut __m128i, vb);
-            }
-            i += 16;
+    for tup in node.split() {
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
+        for [p0, p1] in chunks {
+            let mut w1 = load(p1);
+            let w0 = _mm_xor_si128(load(p0), mul_vec_inner(w1, &mv));
+            w1 = _mm_xor_si128(w1, w0);
+            store(p0, w0);
+            store(p1, w1);
         }
-        for (x, y) in a[i..].iter_mut().zip(&mut b[i..]) {
+        for (x, y) in tail0.iter_mut().zip(tail1) {
             let g0 = x.add(y.mul_lut(G::from(m)));
             *x = g0;
             *y = y.add(g0);
@@ -75,51 +82,33 @@ fn butterfly_fwd_dit2<G: Gf2p8Lut>(
 }
 
 #[target_feature(enable = "sse2")]
-fn butterfly_fwd_dit2_zero<G: Gf2p8>(shards: &mut [G], shard_len: usize, start: usize, d: usize) {
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, start, d) {
-        let mut i = 0;
-        let (pa, pb) = (a.as_mut_ptr() as *mut u8, b.as_mut_ptr() as *mut u8);
-        while i + 16 <= shard_len {
-            unsafe {
-                let va = _mm_loadu_si128(pa.add(i) as *const __m128i);
-                let vb = _mm_loadu_si128(pb.add(i) as *const __m128i);
-                let vb = _mm_xor_si128(vb, va); // g1 = b + g0
-                _mm_storeu_si128(pb.add(i) as *mut __m128i, vb);
-            }
-            i += 16;
+fn butterfly_fwd_dit2_zero<G: Gf2p8>(node: Dit2Node<'_, G>) {
+    for tup in node.split() {
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
+        for [p0, p1] in chunks {
+            let w1 = _mm_xor_si128(load(p1), load(p0));
+            store(p1, w1);
         }
-        for (x, y) in a[i..].iter().zip(&mut b[i..]) {
+        for (x, y) in tail0.iter_mut().zip(tail1) {
             *y = y.add(*x);
         }
     }
 }
 
 #[target_feature(enable = "sse2")]
-fn butterfly_inv_dit2<G: Gf2p8Lut>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m: Multiplier,
-) {
+fn butterfly_inv_dit2<G: Gf2p8Lut>(node: Dit2Node<'_, G>, m: Multiplier) {
     let mv = mul_consts::<G>(m);
 
-    for [a, b] in shard_groups::<_, 2>(shards, shard_len, base, d) {
-        let mut i = 0;
-        let pa = a.as_mut_ptr() as *mut u8;
-        let pb = b.as_mut_ptr() as *mut u8;
-        while i + 16 <= shard_len {
-            unsafe {
-                let va = _mm_loadu_si128(pa.add(i) as *const __m128i);
-                let vb = _mm_loadu_si128(pb.add(i) as *const __m128i);
-                let vb = _mm_xor_si128(vb, va); // d' = g0 + g1
-                let va = _mm_xor_si128(va, mul_vec_inner(vb, &mv)); // d = g0 + T·d'
-                _mm_storeu_si128(pa.add(i) as *mut __m128i, va);
-                _mm_storeu_si128(pb.add(i) as *mut __m128i, vb);
-            }
-            i += 16;
+    for tup in node.split() {
+        let (chunks, [tail0, tail1]) = tup.into_chunks::<W>();
+        for [p0, p1] in chunks {
+            let mut w0 = load(p0);
+            let w1 = _mm_xor_si128(load(p1), w0);
+            w0 = _mm_xor_si128(w0, mul_vec_inner(w1, &mv));
+            store(p0, w0);
+            store(p1, w1);
         }
-        for (x, y) in a[i..].iter_mut().zip(&mut b[i..]) {
+        for (x, y) in tail0.iter_mut().zip(tail1) {
             *y = x.add(*y);
             *x = x.add(y.mul_lut(G::from(m)));
         }
@@ -128,10 +117,7 @@ fn butterfly_inv_dit2<G: Gf2p8Lut>(
 
 #[target_feature(enable = "sse2")]
 fn butterfly_fwd_dit4<G: Gf2p8Lut>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
+    node: Dit4Node<'_, G>,
     m01: Multiplier,
     m23: Multiplier,
     m02: Multiplier,
@@ -140,39 +126,34 @@ fn butterfly_fwd_dit4<G: Gf2p8Lut>(
     let m01v = mul_consts::<G>(m01);
     let m23v = mul_consts::<G>(m23);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p = [&mut *s0, &mut *s1, &mut *s2, &mut *s3].map(|s| s.as_mut_ptr() as *mut u8);
+    for tup in node.split() {
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
+        for [p0, p1, p2, p3] in chunks {
+            let mut w0 = load(p0);
+            let mut w1 = load(p1);
+            let mut w2 = load(p2);
+            let mut w3 = load(p3);
 
-        let mut i = 0;
-        while i + 16 <= shard_len {
-            unsafe {
-                let mut w0 = _mm_loadu_si128(p[0].add(i) as *const __m128i);
-                let mut w1 = _mm_loadu_si128(p[1].add(i) as *const __m128i);
-                let mut w2 = _mm_loadu_si128(p[2].add(i) as *const __m128i);
-                let mut w3 = _mm_loadu_si128(p[3].add(i) as *const __m128i);
+            // Wide level: (w0, w2) and (w1, w3), both with m02.
+            w0 = _mm_xor_si128(w0, mul_vec_inner(w2, &m02v));
+            w1 = _mm_xor_si128(w1, mul_vec_inner(w3, &m02v));
+            w2 = _mm_xor_si128(w2, w0);
+            w3 = _mm_xor_si128(w3, w1);
 
-                // Wide level: (w0, w2) and (w1, w3), both with m02.
-                w0 = _mm_xor_si128(w0, mul_vec_inner(w2, &m02v));
-                w1 = _mm_xor_si128(w1, mul_vec_inner(w3, &m02v));
-                w2 = _mm_xor_si128(w2, w0);
-                w3 = _mm_xor_si128(w3, w1);
+            // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
+            w0 = _mm_xor_si128(w0, mul_vec_inner(w1, &m01v));
+            w2 = _mm_xor_si128(w2, mul_vec_inner(w3, &m23v));
+            w1 = _mm_xor_si128(w1, w0);
+            w3 = _mm_xor_si128(w3, w2);
 
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w0 = _mm_xor_si128(w0, mul_vec_inner(w1, &m01v));
-                w2 = _mm_xor_si128(w2, mul_vec_inner(w3, &m23v));
-                w1 = _mm_xor_si128(w1, w0);
-                w3 = _mm_xor_si128(w3, w2);
-
-                _mm_storeu_si128(p[0].add(i) as *mut __m128i, w0);
-                _mm_storeu_si128(p[1].add(i) as *mut __m128i, w1);
-                _mm_storeu_si128(p[2].add(i) as *mut __m128i, w2);
-                _mm_storeu_si128(p[3].add(i) as *mut __m128i, w3);
-            }
-            i += 16;
+            store(p0, w0);
+            store(p1, w1);
+            store(p2, w2);
+            store(p3, w3);
         }
 
-        for j in i..shard_len {
-            let (mut w0, mut w1, mut w2, mut w3) = (s0[j], s1[j], s2[j], s3[j]);
+        for (((x0, x1), x2), x3) in tail0.iter_mut().zip(tail1).zip(tail2).zip(tail3) {
+            let (mut w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
             w0 = w0.add(w2.mul_lut(G::from(m02)));
             w1 = w1.add(w3.mul_lut(G::from(m02)));
             w2 = w2.add(w0);
@@ -181,66 +162,52 @@ fn butterfly_fwd_dit4<G: Gf2p8Lut>(
             w2 = w2.add(w3.mul_lut(G::from(m23)));
             w1 = w1.add(w0);
             w3 = w3.add(w2);
-            (s0[j], s1[j], s2[j], s3[j]) = (w0, w1, w2, w3);
+            (*x0, *x1, *x2, *x3) = (w0, w1, w2, w3);
         }
     }
 }
 
 #[target_feature(enable = "sse2")]
-fn butterfly_fwd_dit4_zero<G: Gf2p8Lut>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m23: Multiplier,
-) {
+fn butterfly_fwd_dit4_zero<G: Gf2p8Lut>(node: Dit4Node<'_, G>, m23: Multiplier) {
     let m23v = mul_consts::<G>(m23);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p = [&mut *s0, &mut *s1, &mut *s2, &mut *s3].map(|s| s.as_mut_ptr() as *mut u8);
+    for tup in node.split() {
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
+        for [p0, p1, p2, p3] in chunks {
+            let w0 = load(p0);
+            let mut w1 = load(p1);
+            let mut w2 = load(p2);
+            let mut w3 = load(p3);
 
-        let mut i = 0;
-        while i + 16 <= shard_len {
-            unsafe {
-                let w0 = _mm_loadu_si128(p[0].add(i) as *const __m128i);
-                let mut w1 = _mm_loadu_si128(p[1].add(i) as *const __m128i);
-                let mut w2 = _mm_loadu_si128(p[2].add(i) as *const __m128i);
-                let mut w3 = _mm_loadu_si128(p[3].add(i) as *const __m128i);
+            // Wide level: (w0, w2) and (w1, w3), both with m02.
+            w2 = _mm_xor_si128(w2, w0);
+            w3 = _mm_xor_si128(w3, w1);
 
-                // Wide level: (w0, w2) and (w1, w3), both with m02.
-                w2 = _mm_xor_si128(w2, w0);
-                w3 = _mm_xor_si128(w3, w1);
+            // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
+            w2 = _mm_xor_si128(w2, mul_vec_inner(w3, &m23v));
+            w1 = _mm_xor_si128(w1, w0);
+            w3 = _mm_xor_si128(w3, w2);
 
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w2 = _mm_xor_si128(w2, mul_vec_inner(w3, &m23v));
-                w1 = _mm_xor_si128(w1, w0);
-                w3 = _mm_xor_si128(w3, w2);
-
-                _mm_storeu_si128(p[1].add(i) as *mut __m128i, w1);
-                _mm_storeu_si128(p[2].add(i) as *mut __m128i, w2);
-                _mm_storeu_si128(p[3].add(i) as *mut __m128i, w3);
-            }
-            i += 16;
+            store(p1, w1);
+            store(p2, w2);
+            store(p3, w3);
         }
 
-        for j in i..shard_len {
-            let (w0, mut w1, mut w2, mut w3) = (s0[j], s1[j], s2[j], s3[j]);
+        for (((x0, x1), x2), x3) in tail0.iter_mut().zip(tail1).zip(tail2).zip(tail3) {
+            let (w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
             w2 = w2.add(w0);
             w3 = w3.add(w1);
             w2 = w2.add(w3.mul_lut(G::from(m23)));
             w1 = w1.add(w0);
             w3 = w3.add(w2);
-            (s1[j], s2[j], s3[j]) = (w1, w2, w3);
+            (*x1, *x2, *x3) = (w1, w2, w3);
         }
     }
 }
 
 #[target_feature(enable = "sse2")]
 fn butterfly_inv_dit4<G: Gf2p8Lut>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
+    node: Dit4Node<'_, G>,
     m01: Multiplier,
     m23: Multiplier,
     m02: Multiplier,
@@ -249,39 +216,34 @@ fn butterfly_inv_dit4<G: Gf2p8Lut>(
     let m01v = mul_consts::<G>(m01);
     let m23v = mul_consts::<G>(m23);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p = [&mut *s0, &mut *s1, &mut *s2, &mut *s3].map(|s| s.as_mut_ptr() as *mut u8);
+    for tup in node.split() {
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
+        for [p0, p1, p2, p3] in chunks {
+            let mut w0 = load(p0);
+            let mut w1 = load(p1);
+            let mut w2 = load(p2);
+            let mut w3 = load(p3);
 
-        let mut i = 0;
-        while i + 16 <= shard_len {
-            unsafe {
-                let mut w0 = _mm_loadu_si128(p[0].add(i) as *const __m128i);
-                let mut w1 = _mm_loadu_si128(p[1].add(i) as *const __m128i);
-                let mut w2 = _mm_loadu_si128(p[2].add(i) as *const __m128i);
-                let mut w3 = _mm_loadu_si128(p[3].add(i) as *const __m128i);
+            // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
+            w3 = _mm_xor_si128(w3, w2);
+            w1 = _mm_xor_si128(w1, w0);
+            w2 = _mm_xor_si128(w2, mul_vec_inner(w3, &m23v));
+            w0 = _mm_xor_si128(w0, mul_vec_inner(w1, &m01v));
 
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w3 = _mm_xor_si128(w3, w2);
-                w1 = _mm_xor_si128(w1, w0);
-                w2 = _mm_xor_si128(w2, mul_vec_inner(w3, &m23v));
-                w0 = _mm_xor_si128(w0, mul_vec_inner(w1, &m01v));
+            // Wide level: (w0, w2) and (w1, w3), both with m02.
+            w3 = _mm_xor_si128(w3, w1);
+            w2 = _mm_xor_si128(w2, w0);
+            w1 = _mm_xor_si128(w1, mul_vec_inner(w3, &m02v));
+            w0 = _mm_xor_si128(w0, mul_vec_inner(w2, &m02v));
 
-                // Wide level: (w0, w2) and (w1, w3), both with m02.
-                w3 = _mm_xor_si128(w3, w1);
-                w2 = _mm_xor_si128(w2, w0);
-                w1 = _mm_xor_si128(w1, mul_vec_inner(w3, &m02v));
-                w0 = _mm_xor_si128(w0, mul_vec_inner(w2, &m02v));
-
-                _mm_storeu_si128(p[0].add(i) as *mut __m128i, w0);
-                _mm_storeu_si128(p[1].add(i) as *mut __m128i, w1);
-                _mm_storeu_si128(p[2].add(i) as *mut __m128i, w2);
-                _mm_storeu_si128(p[3].add(i) as *mut __m128i, w3);
-            }
-            i += 16;
+            store(p0, w0);
+            store(p1, w1);
+            store(p2, w2);
+            store(p3, w3);
         }
 
-        for j in i..shard_len {
-            let (mut w0, mut w1, mut w2, mut w3) = (s0[j], s1[j], s2[j], s3[j]);
+        for (((x0, x1), x2), x3) in tail0.iter_mut().zip(tail1).zip(tail2).zip(tail3) {
+            let (mut w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
             w3 = w3.add(w2);
             w1 = w1.add(w0);
             w2 = w2.add(w3.mul_lut(G::from(m23)));
@@ -290,122 +252,95 @@ fn butterfly_inv_dit4<G: Gf2p8Lut>(
             w2 = w2.add(w0);
             w1 = w1.add(w3.mul_lut(G::from(m02)));
             w0 = w0.add(w2.mul_lut(G::from(m02)));
-            (s0[j], s1[j], s2[j], s3[j]) = (w0, w1, w2, w3);
+            (*x0, *x1, *x2, *x3) = (w0, w1, w2, w3);
         }
     }
 }
 
 #[target_feature(enable = "sse2")]
-fn butterfly_inv_dit4_zero<G: Gf2p8Lut>(
-    shards: &mut [G],
-    shard_len: usize,
-    base: usize,
-    d: usize,
-    m23: Multiplier,
-) {
+fn butterfly_inv_dit4_zero<G: Gf2p8Lut>(node: Dit4Node<'_, G>, m23: Multiplier) {
     let m23v = mul_consts::<G>(m23);
 
-    for [s0, s1, s2, s3] in shard_groups::<_, 4>(shards, shard_len, base, d) {
-        let p = [&mut *s0, &mut *s1, &mut *s2, &mut *s3].map(|s| s.as_mut_ptr() as *mut u8);
+    for tup in node.split() {
+        let (chunks, [tail0, tail1, tail2, tail3]) = tup.into_chunks::<W>();
+        for [p0, p1, p2, p3] in chunks {
+            let w0 = load(p0);
+            let mut w1 = load(p1);
+            let mut w2 = load(p2);
+            let mut w3 = load(p3);
 
-        let mut i = 0;
-        while i + 16 <= shard_len {
-            unsafe {
-                let w0 = _mm_loadu_si128(p[0].add(i) as *const __m128i);
-                let mut w1 = _mm_loadu_si128(p[1].add(i) as *const __m128i);
-                let mut w2 = _mm_loadu_si128(p[2].add(i) as *const __m128i);
-                let mut w3 = _mm_loadu_si128(p[3].add(i) as *const __m128i);
+            // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
+            w3 = _mm_xor_si128(w3, w2);
+            w1 = _mm_xor_si128(w1, w0);
+            w2 = _mm_xor_si128(w2, mul_vec_inner(w3, &m23v));
 
-                // Narrow level: (w0, w1) with m01, (w2, w3) with m23.
-                w3 = _mm_xor_si128(w3, w2);
-                w1 = _mm_xor_si128(w1, w0);
-                w2 = _mm_xor_si128(w2, mul_vec_inner(w3, &m23v));
+            // Wide level: (w0, w2) and (w1, w3), both with m02.
+            w3 = _mm_xor_si128(w3, w1);
+            w2 = _mm_xor_si128(w2, w0);
 
-                // Wide level: (w0, w2) and (w1, w3), both with m02.
-                w3 = _mm_xor_si128(w3, w1);
-                w2 = _mm_xor_si128(w2, w0);
-
-                _mm_storeu_si128(p[1].add(i) as *mut __m128i, w1);
-                _mm_storeu_si128(p[2].add(i) as *mut __m128i, w2);
-                _mm_storeu_si128(p[3].add(i) as *mut __m128i, w3);
-            }
-            i += 16;
+            store(p1, w1);
+            store(p2, w2);
+            store(p3, w3);
         }
 
-        for j in i..shard_len {
-            let (w0, mut w1, mut w2, mut w3) = (s0[j], s1[j], s2[j], s3[j]);
+        for (((x0, x1), x2), x3) in tail0.iter_mut().zip(tail1).zip(tail2).zip(tail3) {
+            let (w0, mut w1, mut w2, mut w3) = (*x0, *x1, *x2, *x3);
             w3 = w3.add(w2);
             w1 = w1.add(w0);
             w2 = w2.add(w3.mul_lut(G::from(m23)));
             w3 = w3.add(w1);
             w2 = w2.add(w0);
-            (s1[j], s2[j], s3[j]) = (w1, w2, w3);
+            (*x1, *x2, *x3) = (w1, w2, w3);
         }
     }
 }
 
 #[target_feature(enable = "sse2")]
-fn scale<G: Gf2p8Lut>(src: &[G], dst: &mut [G], len: usize, m: Multiplier) {
-    let mut i = 0;
+fn scale<G: Gf2p8Lut>(src: &[G], dst: &mut [G], m: Multiplier) {
+    debug_assert_eq!(src.len(), dst.len());
     let mv = mul_consts::<G>(m);
 
-    let psrc = src.as_ptr() as *const u8;
-    let pdst = dst.as_mut_ptr() as *mut u8;
-    while i + 16 <= len {
-        unsafe {
-            let v = _mm_loadu_si128(psrc.add(i) as *const __m128i);
-            let r = mul_vec_inner(v, &mv);
-            _mm_storeu_si128(pdst.add(i) as *mut __m128i, r);
-        }
-        i += 16;
-    }
+    let (src_chunks, src_tail) = src.as_chunks::<W>();
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
 
-    for j in i..len {
-        dst[j] = src[j].mul_lut(G::from(m));
+    for (s, d) in src_chunks.iter().zip(dst_chunks) {
+        store(d, mul_vec_inner(load(s), &mv));
+    }
+    for (x, y) in src_tail.iter().zip(dst_tail) {
+        *y = x.mul_lut(G::from(m));
     }
 }
 
 #[target_feature(enable = "sse2")]
-fn scale_add<G: Gf2p8Lut>(src: &[G], dst: &mut [G], len: usize, m: Multiplier) {
-    let mut i = 0;
+fn scale_add<G: Gf2p8Lut>(src: &[G], dst: &mut [G], m: Multiplier) {
     let mv = mul_consts::<G>(m);
 
-    let psrc = src.as_ptr() as *const u8;
-    let pdst = dst.as_mut_ptr() as *mut u8;
-    while i + 16 <= len {
-        unsafe {
-            let v = _mm_loadu_si128(psrc.add(i) as *const __m128i);
-            let mut w = _mm_loadu_si128(pdst.add(i) as *const __m128i);
-            let r = mul_vec_inner(v, &mv);
-            w = _mm_xor_si128(w, r);
-            _mm_storeu_si128(pdst.add(i) as *mut __m128i, w);
-        }
-        i += 16;
-    }
+    let (src_chunks, src_tail) = src.as_chunks::<W>();
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
 
-    for j in i..len {
-        let r = src[j].mul_lut(G::from(m));
-        dst[j] = dst[j].add(r);
+    for (s, d) in src_chunks.iter().zip(dst_chunks) {
+        let mut w = load(d);
+        let r = mul_vec_inner(load(s), &mv);
+        w = _mm_xor_si128(w, r);
+        store(d, w);
+    }
+    for (x, y) in src_tail.iter().zip(dst_tail) {
+        let r = x.mul_lut(G::from(m));
+        *y = y.add(r);
     }
 }
 
 #[target_feature(enable = "sse2")]
-fn scale_in_place<G: Gf2p8Lut>(dst: &mut [G], len: usize, m: Multiplier) {
-    let mut i = 0;
+fn scale_in_place<G: Gf2p8Lut>(dst: &mut [G], m: Multiplier) {
     let mv = mul_consts::<G>(m);
 
-    let pdst = dst.as_mut_ptr() as *mut u8;
-    while i + 16 <= len {
-        unsafe {
-            let v = _mm_loadu_si128(pdst.add(i) as *const __m128i);
-            let r = mul_vec_inner(v, &mv);
-            _mm_storeu_si128(pdst.add(i) as *mut __m128i, r);
-        }
-        i += 16;
-    }
+    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
 
-    for j in i..len {
-        dst[j] = dst[j].mul_lut(G::from(m));
+    for d in dst_chunks {
+        store(d, mul_vec_inner(load(d), &mv));
+    }
+    for y in dst_tail {
+        *y = y.mul_lut(G::from(m));
     }
 }
 
@@ -970,7 +905,7 @@ fn ifft_sharded_dit4_outer_tail_standard(
 pub struct Sse2Kernel<G: Gf2p8Lut, B: SubspaceBasisLut<G>>(PhantomData<(G, B)>);
 
 impl Kernel<Gf2p8_11d, CantorBasisLut11d> for Sse2Kernel<Gf2p8_11d, CantorBasisLut11d> {
-    const ALIGN: usize = 16;
+    const ALIGN: usize = W;
 
     type Multiplier = u8;
 
@@ -984,85 +919,55 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for Sse2Kernel<Gf2p8_11d, CantorBasisL
         *m == 0
     }
 
-    fn butterfly_fwd_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
+    fn butterfly_fwd_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
         unsafe {
-            butterfly_fwd_dit2(shards, shard_len, base, d, m);
+            butterfly_fwd_dit2(node, m);
         }
     }
 
-    fn butterfly_fwd_dit2_zero(shards: &mut [Gf2p8_11d], shard_len: usize, base: usize, d: usize) {
+    fn butterfly_fwd_dit2_zero(node: Dit2Node<'_, Gf2p8_11d>) {
         unsafe {
-            butterfly_fwd_dit2_zero(shards, shard_len, base, d);
+            butterfly_fwd_dit2_zero(node);
         }
     }
 
     fn butterfly_fwd_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
         unsafe {
-            butterfly_fwd_dit4(shards, shard_len, base, d, m01, m23, m02);
+            butterfly_fwd_dit4(node, m01, m23, m02);
         }
     }
 
-    fn butterfly_fwd_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
+    fn butterfly_fwd_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
         unsafe {
-            butterfly_fwd_dit4_zero(shards, shard_len, base, d, m23);
+            butterfly_fwd_dit4_zero(node, m23);
         }
     }
 
-    fn butterfly_inv_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
+    fn butterfly_inv_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
         unsafe {
-            butterfly_inv_dit2(shards, shard_len, base, d, m);
+            butterfly_inv_dit2(node, m);
         }
     }
 
     fn butterfly_inv_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
         unsafe {
-            butterfly_inv_dit4(shards, shard_len, base, d, m01, m23, m02);
+            butterfly_inv_dit4(node, m01, m23, m02);
         }
     }
 
-    fn butterfly_inv_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
+    fn butterfly_inv_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
         unsafe {
-            butterfly_inv_dit4_zero(shards, shard_len, base, d, m23);
+            butterfly_inv_dit4_zero(node, m23);
         }
     }
 
@@ -1101,35 +1006,35 @@ impl Kernel<Gf2p8_11d, CantorBasisLut11d> for Sse2Kernel<Gf2p8_11d, CantorBasisL
 
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         unsafe {
-            scale(src, dst, dst.len(), scalar.into());
+            scale(src, dst, scalar.into());
         }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         unsafe {
-            scale_add(src, dst, dst.len(), scalar.into());
+            scale_add(src, dst, scalar.into());
         }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         unsafe {
-            scale_in_place(dst, dst.len(), scalar.into());
+            scale_in_place(dst, scalar.into());
         }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = EXP_TABLE[log_m.0 as usize];
-        unsafe { scale(src, dst, dst.len(), m) };
+        unsafe { scale(src, dst, m) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = EXP_TABLE[log_m.0 as usize];
-        unsafe { scale_in_place(dst, dst.len(), m) };
+        unsafe { scale_in_place(dst, m) };
     }
 }
 
 impl Kernel<Gf2p8_11d, StandardBasisLut11d> for Sse2Kernel<Gf2p8_11d, StandardBasisLut11d> {
-    const ALIGN: usize = 16;
+    const ALIGN: usize = W;
 
     type Multiplier = u8;
 
@@ -1143,85 +1048,55 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for Sse2Kernel<Gf2p8_11d, StandardBa
         *m == 0
     }
 
-    fn butterfly_fwd_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
+    fn butterfly_fwd_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
         unsafe {
-            butterfly_fwd_dit2(shards, shard_len, base, d, m);
+            butterfly_fwd_dit2(node, m);
         }
     }
 
-    fn butterfly_fwd_dit2_zero(shards: &mut [Gf2p8_11d], shard_len: usize, base: usize, d: usize) {
+    fn butterfly_fwd_dit2_zero(node: Dit2Node<'_, Gf2p8_11d>) {
         unsafe {
-            butterfly_fwd_dit2_zero(shards, shard_len, base, d);
+            butterfly_fwd_dit2_zero(node);
         }
     }
 
     fn butterfly_fwd_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
         unsafe {
-            butterfly_fwd_dit4(shards, shard_len, base, d, m01, m23, m02);
+            butterfly_fwd_dit4(node, m01, m23, m02);
         }
     }
 
-    fn butterfly_fwd_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
+    fn butterfly_fwd_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
         unsafe {
-            butterfly_fwd_dit4_zero(shards, shard_len, base, d, m23);
+            butterfly_fwd_dit4_zero(node, m23);
         }
     }
 
-    fn butterfly_inv_dit2(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m: Self::Multiplier,
-    ) {
+    fn butterfly_inv_dit2(node: Dit2Node<'_, Gf2p8_11d>, m: Self::Multiplier) {
         unsafe {
-            butterfly_inv_dit2(shards, shard_len, base, d, m);
+            butterfly_inv_dit2(node, m);
         }
     }
 
     fn butterfly_inv_dit4(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
+        node: Dit4Node<'_, Gf2p8_11d>,
         m01: Self::Multiplier,
         m23: Self::Multiplier,
         m02: Self::Multiplier,
     ) {
         unsafe {
-            butterfly_inv_dit4(shards, shard_len, base, d, m01, m23, m02);
+            butterfly_inv_dit4(node, m01, m23, m02);
         }
     }
 
-    fn butterfly_inv_dit4_zero(
-        shards: &mut [Gf2p8_11d],
-        shard_len: usize,
-        base: usize,
-        d: usize,
-        m23: Self::Multiplier,
-    ) {
+    fn butterfly_inv_dit4_zero(node: Dit4Node<'_, Gf2p8_11d>, m23: Self::Multiplier) {
         unsafe {
-            butterfly_inv_dit4_zero(shards, shard_len, base, d, m23);
+            butterfly_inv_dit4_zero(node, m23);
         }
     }
 
@@ -1260,29 +1135,29 @@ impl Kernel<Gf2p8_11d, StandardBasisLut11d> for Sse2Kernel<Gf2p8_11d, StandardBa
 
     fn scale(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         unsafe {
-            scale(src, dst, dst.len(), scalar.into());
+            scale(src, dst, scalar.into());
         }
     }
 
     fn scale_add(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         unsafe {
-            scale_add(src, dst, dst.len(), scalar.into());
+            scale_add(src, dst, scalar.into());
         }
     }
 
     fn scale_in_place(dst: &mut [Gf2p8_11d], scalar: Gf2p8_11d) {
         unsafe {
-            scale_in_place(dst, dst.len(), scalar.into());
+            scale_in_place(dst, scalar.into());
         }
     }
 
     fn scale_by_log(src: &[Gf2p8_11d], dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = EXP_TABLE[log_m.0 as usize];
-        unsafe { scale(src, dst, dst.len(), m) };
+        unsafe { scale(src, dst, m) };
     }
 
     fn scale_in_place_by_log(dst: &mut [Gf2p8_11d], log_m: Z255) {
         let m = EXP_TABLE[log_m.0 as usize];
-        unsafe { scale_in_place(dst, dst.len(), m) };
+        unsafe { scale_in_place(dst, m) };
     }
 }

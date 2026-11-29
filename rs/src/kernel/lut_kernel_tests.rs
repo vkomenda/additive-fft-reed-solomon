@@ -1,4 +1,5 @@
 use super::*;
+use crate::kernel::Node;
 use rand::rngs::SmallRng;
 use rand::{Rng, RngExt, SeedableRng};
 
@@ -78,11 +79,19 @@ fn dit4_matches_two_dit2_levels() {
             let m23 = LutKernel::<_, B>::mul_table(Gf2p8_11d(0xc7));
 
             // The wide level over the whole node, then the narrow level over each half.
-            LutKernel::<_, B>::butterfly_fwd_dit2(&mut a, SHARD_LEN, base, 2 * d, m02);
-            LutKernel::<_, B>::butterfly_fwd_dit2(&mut a, SHARD_LEN, base, d, m01);
-            LutKernel::<_, B>::butterfly_fwd_dit2(&mut a, SHARD_LEN, base + 2 * d, d, m23);
+            LutKernel::<_, B>::butterfly_fwd_dit2(Node::new(&mut a, SHARD_LEN, base, 2 * d), m02);
+            LutKernel::<_, B>::butterfly_fwd_dit2(Node::new(&mut a, SHARD_LEN, base, d), m01);
+            LutKernel::<_, B>::butterfly_fwd_dit2(
+                Node::new(&mut a, SHARD_LEN, base + 2 * d, d),
+                m23,
+            );
 
-            LutKernel::<_, B>::butterfly_fwd_dit4(&mut b, SHARD_LEN, base, d, m01, m23, m02);
+            LutKernel::<_, B>::butterfly_fwd_dit4(
+                Node::new(&mut b, SHARD_LEN, base, d),
+                m01,
+                m23,
+                m02,
+            );
 
             assert_eq!(a, b, "d={d} base={base}");
         }

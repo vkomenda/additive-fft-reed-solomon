@@ -1,4 +1,4 @@
-use super::{Dit2Node, Dit4Node, Kernel, shard_groups};
+use super::{Dit2Node, Dit4Node, Kernel};
 use crate::{
     gf2p8lut::{Gf2p8Lut, SubspaceBasisLut},
     poly_11d_lut::{
@@ -34,7 +34,7 @@ fn lane_mask(len: usize) -> u64 {
     let n = len.min(W) as u32;
     // For n = 0 the shift is 64, for which checked_shr returns None, the mask is 0 and no bytes are
     // accessed. For n = 64 the shift is 0 and all bytes are accessed.
-    u64::MAX.checked_shr(W - n).unwrap_or(0)
+    u64::MAX.checked_shr(W as u32 - n).unwrap_or(0)
 }
 
 /// Loads the first `min(tail.len(), 64)` elements, zeroing the remaining lanes.
@@ -323,14 +323,14 @@ fn scale_add<G: Gf2p8>(src: &[G], dst: &mut [G], mat: __m512i) {
 
 #[target_feature(enable = "avx512f,avx512bw,gfni")]
 fn scale_in_place<G: Gf2p8>(dst: &mut [G], mat: __m512i) {
-    let (dst_chunks, dst_tail) = dst.as_chunks_mut::<W>();
+    let (chunks, tail) = dst.as_chunks_mut::<W>();
 
-    for d in dst_chunks {
+    for d in chunks {
         store(d, _mm512_gf2p8affine_epi64_epi8(load(d), mat, 0));
     }
-    if !src_tail.is_empty() {
-        let w = _mm512_gf2p8affine_epi64_epi8(load_partial(dst_tail), mat, 0);
-        store_partial(dst_tail, w);
+    if !tail.is_empty() {
+        let w = _mm512_gf2p8affine_epi64_epi8(load_partial(tail), mat, 0);
+        store_partial(tail, w);
     }
 }
 
