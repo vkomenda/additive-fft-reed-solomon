@@ -2,6 +2,42 @@ use super::Kernel;
 use crate::gf2p8lut::SubspaceBasisLut;
 use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d};
 
+/// CI guard: The kernels compiled into this build must be exactly those the job expects.
+/// Skipped when EXPECTED_KERNELS is unset in local runs.
+#[test]
+fn compiled_kernels_match_expected() {
+    let Ok(expected) = std::env::var("EXPECTED_KERNELS") else {
+        return;
+    };
+
+    let mut compiled: Vec<&str> = [
+        ("sse2", cfg!(target_feature = "sse2")),
+        ("ssse3", cfg!(target_feature = "ssse3")),
+        ("avx2", cfg!(target_feature = "avx2")),
+        ("gfni", cfg!(avx512_gfni)),
+        ("neon", cfg!(neon)),
+    ]
+    .into_iter()
+    .filter_map(|(name, on)| on.then_some(name))
+    .collect();
+    let mut expected: Vec<&str> = expected.split(',').filter(|s| !s.is_empty()).collect();
+    compiled.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(
+        compiled, expected,
+        "compiled kernels differ from EXPECTED_KERNELS"
+    );
+
+    // The default codec must use the best kernel available.
+    if let Ok(expected) = std::env::var("EXPECTED_DEFAULT") {
+        let name = std::any::type_name::<crate::RsStandard<4, 2>>();
+        assert!(
+            name.contains(&expected),
+            "Expected {expected}, but RsStandard is defined as {name}"
+        );
+    }
+}
+
 pub(super) fn fft_evaluates_x<K: Kernel<Gf2p8_11d, B>, B: SubspaceBasisLut<Gf2p8_11d>>() {
     let n = 256;
     let mut a = vec![Gf2p8_11d::zero(); n];
