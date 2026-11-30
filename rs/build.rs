@@ -58,15 +58,26 @@ fn emit_table(
     writeln!(f)
 }
 
+fn shard_offset(n: usize) -> String {
+    match n {
+        0 => "0".to_string(),
+        1 => "shard_len".to_string(),
+        n => format!("{n} * shard_len"),
+    }
+}
+
 fn write_copy_half(f: &mut impl Write, offset: usize, half: usize) -> io::Result<()> {
     let end = offset + half * 2;
     write!(
         f,
         "    {{
-        let (lo, hi) = shards[{offset} * shard_len..{end} * shard_len]
-            .split_at_mut({half} * shard_len);
+        let (lo, hi) = shards[{}..{}]
+            .split_at_mut({});
         hi.copy_from_slice(lo);
-    }}\n"
+    }}\n",
+        shard_offset(offset),
+        shard_offset(end),
+        shard_offset(half),
     )
 }
 
@@ -113,19 +124,22 @@ impl<G: Gf2p8 + fmt::Debug> UnrollTarget<G> {
         if half == 1 {
             writeln!(
                 f,
-                "    let (lo, hi) = shards[{offset} * shard_len..].split_at_mut(shard_len);
-    {fwd_op_half1}"
+                "    let (lo, hi) = shards[{}..].split_at_mut(shard_len);
+    {fwd_op_half1}",
+                shard_offset(offset),
             )?;
         } else {
             writeln!(
                 f,
-                "    let block = &mut shards[{offset} * shard_len..{end} * shard_len];
+                "    let block = &mut shards[{}..{}];
     for i in 0..{half} {{
         let (left, right) = block.split_at_mut((i + {half}) * shard_len);
         let a = &mut left[i * shard_len..(i + 1) * shard_len];
         let b = &mut right[..shard_len];
         {fwd_op}
-    }}"
+    }}",
+                shard_offset(offset),
+                shard_offset(end),
             )?;
         }
         Ok(())
@@ -163,19 +177,22 @@ impl<G: Gf2p8 + fmt::Debug> UnrollTarget<G> {
         if half == 1 {
             writeln!(
                 f,
-                "    let (lo, hi) = shards[{offset} * shard_len..].split_at_mut(shard_len);
-    {inv_op_half1}"
+                "    let (lo, hi) = shards[{}..].split_at_mut(shard_len);
+    {inv_op_half1}",
+                shard_offset(offset),
             )?;
         } else {
             writeln!(
                 f,
-                "    let block = &mut shards[{offset} * shard_len..{end} * shard_len];
+                "    let block = &mut shards[{}..{}];
     for i in 0..{half} {{
         let (left, right) = block.split_at_mut((i + {half}) * shard_len);
         let a = &mut left[i * shard_len..(i + 1) * shard_len];
         let b = &mut right[..shard_len];
         {inv_op}
-    }}"
+    }}",
+                shard_offset(offset),
+                shard_offset(end),
             )?;
         }
         Ok(())
@@ -257,7 +274,11 @@ impl<G: Gf2p8 + fmt::Debug> UnrollTarget<G> {
             },
             self.g,
         )?;
-        writeln!(f, "    debug_assert_eq!(shards.len(), {n} * shard_len);")?;
+        writeln!(
+            f,
+            "    debug_assert_eq!(shards.len(), {});",
+            shard_offset(n)
+        )?;
         if !is_ifft {
             self.write_fft(f, basis, lut, k - 1, beta, 0)?;
         } else {
@@ -313,7 +334,11 @@ impl<G: Gf2p8 + fmt::Debug> UnrollTarget<G> {
             "pub fn fft_sharded_zero_padded_k{k}_s{support}(shards: &mut [{}], shard_len: usize) {{",
             self.g
         )?;
-        writeln!(f, "    debug_assert_eq!(shards.len(), {n} * shard_len);")?;
+        writeln!(
+            f,
+            "    debug_assert_eq!(shards.len(), {});",
+            shard_offset(n)
+        )?;
         self.write_fft_zero_padded(f, basis, lut, k - 1, G::zero(), 0, log_support)?;
         writeln!(f, "}}")?;
         writeln!(f)?;
