@@ -2,8 +2,8 @@ use super::{Dit2Node, Dit4Node, Kernel};
 use crate::{
     gf2p8lut::{Gf2p8Lut, SubspaceBasisLut},
     poly_11d_lut::{
-        generated::{cantor, standard, GFNI_MUL_BY_LOG},
         CantorBasisLut11d, StandardBasisLut11d,
+        generated::{GFNI_MUL_BY_LOG, cantor, standard},
     },
 };
 use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d, Z255};

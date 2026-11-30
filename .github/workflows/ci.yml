@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Intel SDE, used to run the AVX-512 + GFNI tests on runners without those instructions.
+  SDE_URL: https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-lin.tar.xz
+  SDE_SHA256: 94E97D623FEC54385686E1E7BA65EBC9941748C05EE451423948334892BF2B50
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86-64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: "-C target-cpu=x86-64"
+            kernels: "sse2"
+            default: "Sse2Kernel"
+          - name: x86-64-v2
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: "-C target-cpu=x86-64-v2"
+            kernels: "sse2,ssse3"
+            default: "Ssse3Kernel"
+          - name: x86-64-v3
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: "-C target-cpu=x86-64-v3"
+            kernels: "sse2,ssse3,avx2"
+            default: "Avx2Kernel"
+          - name: x86-64-v4-gfni
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: "-C target-cpu=x86-64-v4 -C target-feature=+gfni"
+            kernels: "sse2,ssse3,avx2,gfni"
+            default: "GfniKernel"
+            sde: true
+          - name: aarch64-neon
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            rustflags: ""
+            kernels: "neon"
+            default: "NeonKernel"
+
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      EXPECTED_KERNELS: ${{ matrix.kernels }}
+      EXPECTED_DEFAULT: ${{ matrix.default }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}   # never share artifacts between CPU levels
+
+      - name: Cache Intel SDE
+        if: matrix.sde
+        id: sde-cache
+        uses: actions/cache@v4
+        with:
+          path: sde
+          key: sde-${{ env.SDE_SHA256 }}
+
+      - name: Install Intel SDE
+        if: matrix.sde && steps.sde-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o sde.tar.xz "$SDE_URL"
+          echo "$SDE_SHA256  sde.tar.xz" | sha256sum -c -
+          mkdir sde
+          tar -xf sde.tar.xz -C sde --strip-components=1
+
+      - name: Run tests under Intel SDE
+        if: matrix.sde
+        run: |
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=$PWD/sde/sde64 -spr --" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: cargo test --workspace --target ${{ matrix.target }} --features unstable-internals
+
+      - name: Build benches
+        run: cargo bench --workspace --target ${{ matrix.target }} --features unstable-internals --no-run
+
+      - name: Clippy
+        run: cargo clippy --workspace --target ${{ matrix.target }} --features unstable-internals
+
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check

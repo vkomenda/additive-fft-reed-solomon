@@ -2,7 +2,7 @@ use super::{Dit2Node, Dit4Node, Kernel};
 use crate::poly_11d_lut::{CantorBasisLut11d, StandardBasisLut11d};
 use crate::{
     gf2p8lut::{Gf2p8Lut, SubspaceBasisLut},
-    poly_11d_lut::generated::{cantor, standard, NIBBLE_MUL_BY_LOG, NIBBLE_MUL_TABLE},
+    poly_11d_lut::generated::{NIBBLE_MUL_BY_LOG, NIBBLE_MUL_TABLE, cantor, standard},
 };
 use additive_fft_reed_solomon_gf2p8::{Gf2p8, Gf2p8_11d, NibbleMulTable, Z255};
 use core::arch::x86_64::*;

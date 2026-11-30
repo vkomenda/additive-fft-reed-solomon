@@ -1,5 +1,7 @@
 # Additive FFT Reed-Solomon Codec
 
+[![CI](https://github.com/vkomenda/additive-fft-reed-solomon/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/vkomenda/additive-fft-reed-solomon/actions/workflows/ci.yml)
+
 This library contains an implementation of the fastest to date Reed-Solomon encode and decode algorithms presented in [LNH][lnh] and [LCH][lch].
 
 In addition to the scalar encoder and the error-correcting decoder presented in [LNH][lnh], a sharded encoder and a sharded erasure-only decoder are designed and implemented here.
