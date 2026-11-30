@@ -7,8 +7,8 @@ impl BitMatrix {
     /// Matches vgf2p8affineqb: Each u8 in the array is one row of the 8x8 matrix.
     pub fn apply(&self, v: u8) -> u8 {
         let mut res = 0u8;
-        for i in 0..8 {
-            let bitmul = v & self.0[i];
+        for (i, a) in self.0.iter().enumerate() {
+            let bitmul = v & a;
             let dotprod = bitmul.count_ones() & 1;
             res |= (dotprod as u8) << i;
         }
@@ -18,13 +18,13 @@ impl BitMatrix {
     /// Transpose columns to rows for vgf2p8affineqb.
     pub fn transpose(&self) -> Self {
         let mut rows = [0u8; 8];
-        for r in 0..8 {
+        for (i, r) in rows.iter_mut().enumerate() {
             let mut row_val = 0u8;
-            for c in 0..8 {
-                let bit = (self.0[c] >> r) & 1;
-                row_val |= bit << c;
+            for (j, c) in self.0.iter().enumerate() {
+                let bit = (*c >> i) & 1;
+                row_val |= bit << j;
             }
-            rows[r] = row_val;
+            *r = row_val;
         }
 
         Self(rows)

@@ -427,8 +427,8 @@ where
             let mut evals = lambda;
             K::fft_sharded(&mut evals[..T], 1, t_log, chunk * T);
 
-            for offset in 0..T {
-                if evals[offset] == G::zero() {
+            for (offset, ev) in evals.iter().enumerate().take(T) {
+                if *ev == G::zero() {
                     error_indices.push(chunk * T + offset);
                     if error_indices.len() == deg_lambda {
                         break 'root; // found all roots, stop scanning
@@ -642,7 +642,7 @@ where
 
         Z255::fwht(ev_n);
         for (e, &w) in ev_n.iter_mut().zip(B::log_walsh_lut(n_log)) {
-            *e = e.mul(w);
+            *e = *e * w;
         }
         Z255::fwht(ev_n);
 
@@ -703,10 +703,7 @@ where
         // ev[j] holds log(λ'(ω_j)) at erasure positions. Inversion is negation of the log.
         for &p in erasure_positions {
             let p = p as usize;
-            K::scale_in_place_by_log(
-                &mut received[p * shard_len..(p + 1) * shard_len],
-                ev[p].neg(),
-            );
+            K::scale_in_place_by_log(&mut received[p * shard_len..(p + 1) * shard_len], -ev[p]);
         }
 
         true

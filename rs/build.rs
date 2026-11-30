@@ -68,13 +68,11 @@ fn shard_offset(n: usize) -> String {
 
 fn write_copy_half(f: &mut impl Write, offset: usize, half: usize) -> io::Result<()> {
     let end = offset + half * 2;
-    write!(
+    writeln!(
         f,
-        "    {{
-        let (lo, hi) = shards[{}..{}]
-            .split_at_mut({});
-        hi.copy_from_slice(lo);
-    }}\n",
+        "    let (lo, hi) = shards[{}..{}]
+        .split_at_mut({});
+    hi.copy_from_slice(lo);",
         shard_offset(offset),
         shard_offset(end),
         shard_offset(half),
@@ -251,6 +249,7 @@ impl<G: Gf2p8 + fmt::Debug> UnrollTarget<G> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_fft_case(
         &self,
         f: &mut impl Write,
@@ -289,6 +288,7 @@ impl<G: Gf2p8 + fmt::Debug> UnrollTarget<G> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_fft_zero_padded(
         &self,
         f: &mut impl Write,
@@ -404,7 +404,7 @@ where
     } else {
         writeln!(f, "\n];").unwrap();
     }
-    writeln!(f, "").unwrap();
+    writeln!(f).unwrap();
 }
 
 fn write_bytes(f: &mut impl Write, it: impl Iterator<Item = u8>, has_subarrays: bool) {
@@ -422,7 +422,7 @@ fn write_bytes(f: &mut impl Write, it: impl Iterator<Item = u8>, has_subarrays: 
     } else {
         writeln!(f, "\n];").unwrap();
     }
-    writeln!(f, "").unwrap();
+    writeln!(f).unwrap();
 }
 
 const LUT: UnrollTarget<Gf2p8_11d> = UnrollTarget {
@@ -608,11 +608,11 @@ fn write_dit4_schedules<G: Gf2p8>(
             let prefix = format!("{dir}_DIT4_{}_K{k}_O{off}", target.name);
 
             if let Some(c) = target.cfg {
-                writeln!(f, "{c}")?;
+                writeln!(f, "\n{c}")?;
             }
             writeln!(
                 f,
-                "\npub static {prefix}: [[{}; 3]; {}] = [",
+                "pub static {prefix}: [[{}; 3]; {}] = [",
                 target.ty,
                 body.len()
             )?;
@@ -628,7 +628,7 @@ fn write_dit4_schedules<G: Gf2p8>(
             writeln!(f, "];")?;
 
             if let Some(c) = target.cfg {
-                writeln!(f, "{c}")?;
+                writeln!(f, "\n{c}")?;
             }
             if inverse {
                 // One outermost node when k is odd.
@@ -666,7 +666,7 @@ fn write_node_mul_lut<G: Gf2p8 + fmt::Debug>(
     sub_poly_luts: &[[G; FIELD_SIZE]; 8],
     subspace_points: &[G; FIELD_SIZE],
 ) -> io::Result<()> {
-    writeln!(f, "pub static NODE_MUL_LUT: [&'static [u8; 256]; 510] = [")?;
+    writeln!(f, "pub static NODE_MUL_LUT: [&[u8; 256]; 510] = [")?;
     for l in 0..8u8 {
         writeln!(f, "    // level {l}")?;
         let count = 256usize >> l;
@@ -803,7 +803,7 @@ fn write_basis_gens(
         write_points(&mut f, basis.into_iter(), false);
     }
 
-    let log_walsh = basis.gen_log_walsh_lut(&log_table);
+    let log_walsh = basis.gen_log_walsh_lut(log_table);
     write!(
         f,
         "\npub static LOG_WALSH_TABLE: [u8; {}] = [",
@@ -917,7 +917,7 @@ fn main() {
         std::array::from_fn(|x| Gf2p8_11d(x as u8).make_mul_table(&exp_table, &log_table));
     emit_table(
         &mut f,
-        &out_dir,
+        out_dir,
         "MUL_TABLE",
         "[[u8; 256]; 256]",
         mul_table.as_flattened(),
@@ -948,7 +948,7 @@ fn main() {
         nibble_mul_iter.collect::<Vec<_>>().try_into().unwrap();
     emit_table(
         &mut f,
-        &out_dir,
+        out_dir,
         "NIBBLE_MUL_TABLE",
         "[[[u8; 16]; 2]; 256]",
         nibble_mul_table.concat().as_flattened(),
@@ -959,7 +959,7 @@ fn main() {
         std::array::from_fn(|l| nibble_mul_table[exp_table[l] as usize]);
     emit_table(
         &mut f,
-        &out_dir,
+        out_dir,
         "NIBBLE_MUL_BY_LOG",
         "[[[u8; 16]; 2]; 256]",
         nibble_mul_by_log.concat().as_flattened(),
@@ -967,10 +967,10 @@ fn main() {
     .unwrap();
 
     let cantor_basis = CantorBasis11d::new();
-    write_basis_gens(&out_dir, "cantor", cantor_basis, &log_table, &inv_table).unwrap();
+    write_basis_gens(out_dir, "cantor", cantor_basis, &log_table, &inv_table).unwrap();
 
     let standard_basis = StandardBasis11d::new();
-    write_basis_gens(&out_dir, "standard", standard_basis, &log_table, &inv_table).unwrap();
+    write_basis_gens(out_dir, "standard", standard_basis, &log_table, &inv_table).unwrap();
 
     // CPU feature aliasing
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();

@@ -1,6 +1,6 @@
 [package]
 name = "additive-fft-reed-solomon-gf2p8"
-version = "0.2.2"
+version = "0.2.3"
 license.workspace = true
 description = "GF(2^8) field structure for additive FFTs (Lin, Al Naffouri, Han)"
 repository = "https://github.com/vkomenda/additive-fft-reed-solomon"

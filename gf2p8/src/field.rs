@@ -1,4 +1,5 @@
 use super::bit_matrix::BitMatrix;
+use core::ops::{Add, Mul, Neg, Sub};
 
 pub const FIELD_SIZE: usize = 256;
 pub const EXP_TABLE_SIZE: usize = FIELD_SIZE * 2 - 2;
@@ -153,8 +154,8 @@ pub trait Gf2p8: 'static + Sized + Copy + From<u8> + Into<u8> + PartialEq {
     /// Create a bit matrix for (x * self) mod POLY
     fn into_mul_matrix(self) -> BitMatrix {
         let mut m = BitMatrix([0u8; 8]);
-        for i in 0..8 {
-            m.0[i] = self.mul((1u8 << i).into()).into();
+        for (i, a) in m.0.iter_mut().enumerate() {
+            *a = self.mul((1u8 << i).into()).into();
         }
 
         m.transpose()
@@ -201,29 +202,41 @@ pub trait Gf2p8: 'static + Sized + Copy + From<u8> + Into<u8> + PartialEq {
 #[repr(transparent)]
 pub struct Z255(pub u8);
 
-impl Z255 {
-    #[inline]
-    pub fn add(self, other: Self) -> Self {
+impl Add for Z255 {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
         let sum = self.0 as u16 + other.0 as u16;
         Self((sum + (sum >> 8)) as u8)
     }
+}
 
-    #[inline]
-    pub fn sub(self, other: Self) -> Self {
+impl Sub for Z255 {
+    type Output = Self;
+    #[allow(
+        clippy::suspicious_arithmetic_impl,
+        reason = "ones'-complement subtraction adds the complement"
+    )]
+    fn sub(self, other: Self) -> Self {
         let diff = (self.0 as u16).wrapping_sub(other.0 as u16);
         Self((diff.wrapping_add(diff >> 8)) as u8)
     }
+}
 
-    #[inline]
-    pub fn neg(self) -> Self {
+impl Neg for Z255 {
+    type Output = Self;
+    fn neg(self) -> Self {
         Self(255 - self.0)
     }
+}
 
-    #[inline]
-    pub fn mul(self, other: Self) -> Self {
+impl Mul for Z255 {
+    type Output = Self;
+    fn mul(self, other: Self) -> Self {
         Self(((u32::from(self.0) * u32::from(other.0)) % 255) as u8)
     }
+}
 
+impl Z255 {
     /// Fast Walsh-Hadamard transform over Z/255. The slice length must be a power of two.
     pub fn fwht(data: &mut [Self]) {
         let n = data.len();
@@ -332,8 +345,8 @@ pub trait SubspaceBasis<G: Gf2p8>:
         let mut table = [G::zero(); FIELD_SIZE];
 
         // Base case: s_0(x) = x
-        for x in 0..FIELD_SIZE {
-            table[x] = G::from(x as u8);
+        for (i, x) in table.iter_mut().enumerate() {
+            *x = G::from(i as u8);
         }
 
         let basis = self.as_ref();
